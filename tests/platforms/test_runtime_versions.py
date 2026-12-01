@@ -26,12 +26,12 @@ def test_environment_checks_only_vllm_on_non_npu() -> None:
     with (
         mock.patch("vllm.platforms.current_platform", platform),
         mock.patch(
-            "vllm_gr.platforms.compat.check_vllm_runtime", return_value={"vllm": "0.30.0"}
+            "vllm_gr.platforms.compat.check_vllm_runtime", return_value={"vllm": "0.34.0"}
         ) as check_versions,
         mock.patch("vllm_gr.platforms.ascend.environment.check_ascend_environment") as check_ascend,
     ):
         assert get_current_gr_platform().check_environment() == {
-            "vllm": "0.30.0",
+            "vllm": "0.34.0",
             "platform": "cuda",
         }
         assert isinstance(get_current_gr_platform(), CudaGRPlatform)
@@ -44,7 +44,7 @@ def test_environment_checks_ascend_runtime_on_npu() -> None:
     from tests.helpers.ascend_platform import AscendGRPlatform
 
     platform = _FakeAscendPlatform()
-    expected = {"vllm": "0.30.0", "vllm-ascend": "0.30.0rc2", "platform": "npu"}
+    expected = {"vllm": "0.34.0", "vllm-ascend": "0.30.0rc2", "platform": "npu"}
     with (
         mock.patch("vllm.platforms.current_platform", platform),
         mock.patch("vllm_gr.platforms.compat.check_vllm_runtime") as check_versions,
@@ -80,11 +80,11 @@ def test_environment_rejects_unknown_platform_without_cuda_fallback() -> None:
     ("versions", "check", "expected"),
     [
         (
-            {"vllm": "0.30.0", "vllm-ascend": "0.30.0rc2+npu"},
+            {"vllm": "0.34.0", "vllm-ascend": "0.30.0rc2+npu"},
             lambda: require_runtime_version("vllm-ascend", "0.30.0rc2"),
             "0.30.0rc2+npu",
         ),
-        ({"vllm": "0.30.0+cu130"}, check_vllm_runtime, {"vllm": "0.30.0+cu130"}),
+        ({"vllm": "0.34.0+cu130"}, check_vllm_runtime, {"vllm": "0.34.0+cu130"}),
     ],
     ids=["vendor-local-suffix", "core-local-suffix"],
 )
@@ -100,12 +100,12 @@ def test_supported_runtime_version_keeps_the_local_suffix(
 
 @pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
-    "installed", ["0.29.0", "0.30.0rc2", "0.30+vendor"], ids=["older", "rc", "shortened"]
+    "installed", ["0.30.0", "0.34.0rc4", "0.34+vendor"], ids=["older", "rc", "shortened"]
 )
 def test_rejects_unsupported_vllm_versions(installed: str) -> None:
     with (
         mock.patch("vllm_gr.platforms.compat.metadata.version", return_value=installed),
-        pytest.raises(RuntimeError, match="required 0.30.0"),
+        pytest.raises(RuntimeError, match=r"required 0\.34\.0"),
     ):
         check_vllm_runtime()
 
@@ -114,7 +114,7 @@ def test_rejects_wrong_ascend_version() -> None:
     with (
         mock.patch(
             "vllm_gr.platforms.compat.metadata.version",
-            side_effect=lambda name: {"vllm": "0.30.0", "vllm-ascend": "0.30.0"}[name],
+            side_effect=lambda name: {"vllm": "0.34.0", "vllm-ascend": "0.30.0"}[name],
         ),
         pytest.raises(RuntimeError, match="required 0.30.0rc2"),
     ):
@@ -134,7 +134,7 @@ def test_requires_ascend_distribution_on_npu() -> None:
 
 def _ascend_distribution_version(name: str) -> str:
     return {
-        "vllm": "0.30.0",
+        "vllm": "0.34.0",
         "vllm-ascend": "0.30.0rc2+npu",
         "triton-ascend": "3.6.0+dev20261027",
     }[name]
@@ -194,7 +194,7 @@ def test_ascend_environment_rejects_overwritten_triton_namespace() -> None:
 def test_ascend_environment_rejects_wrong_triton_ascend_version(version: str) -> None:
     def distribution_version(name: str) -> str:
         versions = {
-            "vllm": "0.30.0",
+            "vllm": "0.34.0",
             "vllm-ascend": "0.30.0rc2",
             "triton-ascend": version,
         }
@@ -231,7 +231,7 @@ def test_check_env_cli_uses_shared_runtime_checks(
 ) -> None:
     from vllm_gr.entrypoints.cli.check_env import CheckEnvSubcommand
 
-    versions = {"vllm": "0.30.0+local"}
+    versions = {"vllm": "0.34.0+local"}
     if device == "npu":
         versions.update({"vllm-ascend": "0.30.0rc2+npu", "triton-ascend": "3.6.0"})
     platform = _FakeAscendPlatform() if device == "npu" else native_platform("CUDA", "cuda")

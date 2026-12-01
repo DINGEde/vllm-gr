@@ -17,9 +17,8 @@ or download the snapshot. On CUDA, use the default backend.
 python examples/offline_inference/beam_search/quickstart.py --model "$ONEREC_MODEL"
 ```
 
-On Ascend, add `--constraint-backend npu --execution eager`. The script uses
-ModelRunner V1 on Ascend and defaults to V2 on CUDA. See
-[ModelRunner selection](../../README.md#choose-a-modelrunner) for the CUDA override.
+CUDA uses ModelRunner V2. For the 0.30 Ascend release, add
+`--constraint-backend npu --execution eager` on the matching vendor stack.
 
 The default prompt is `Recommend the next video.` The script prints
 `request=0 returned_beams=128` for the first request, followed by the five

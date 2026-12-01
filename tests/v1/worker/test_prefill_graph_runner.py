@@ -1154,7 +1154,7 @@ def test_fatal_prefill_capture_error_reaches_worker_startup(
 
     events: list[str] = []
 
-    from vllm.v1.worker.gpu_model_runner import GPUModelRunner
+    GPUModelRunner = pytest.importorskip("vllm.v1.worker.gpu_model_runner").GPUModelRunner
 
     from vllm_gr.config import GRConfig
     from vllm_gr.v1.worker.cuda.v1 import model_runner as concrete

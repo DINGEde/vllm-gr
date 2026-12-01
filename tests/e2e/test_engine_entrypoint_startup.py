@@ -14,13 +14,14 @@ from typing import Any
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-ROWS = [[7, 8, 9], [10, 11, 12]]
+ROWS = [[7, 8, 9], [10, 11, 12], [13, 14, 15], [16, 17, 18]]
+KV_CACHE_BYTES = 64 * 1024**2
 TRIE_ADMISSION_ERROR = "trie_id is outside the loaded constraint table"
 RESULT_WIDTH_ERROR = "result_width must be an integer in [1, 1]"
 
 
-def _offline(model: str, config: str) -> None:
+def _offline(model: str, config: str, block_size: str) -> None:
+    from vllm import SamplingParams
     from vllm.exceptions import VLLMValidationError
 
     from vllm_gr.entrypoints.gr import GRLLM
@@ -39,14 +40,32 @@ def _offline(model: str, config: str) -> None:
         max_model_len=64,
         max_num_batched_tokens=128,
         max_num_seqs=16,
-        gpu_memory_utilization=0.1,
+        kv_cache_memory_bytes=KV_CACHE_BYTES,
+        block_size=int(block_size),
         enable_prefix_caching=False,
         enable_chunked_prefill=False,
     ) as llm:
         prompts = [{"prompt_token_ids": row} for row in ROWS]
+        (ready,) = llm.collective_rpc("get_gr_worker_readiness")
+        assert ready["ready"] and ready["runner"].endswith(".CudaGRModelRunnerV2"), ready
+        assert ready["versions"]["vllm"].partition("+")[0] == "0.34.0", ready
+        assert llm.llm_engine.vllm_config.cache_config.block_size == int(block_size)
+        print(f"READY: {ready['runner']}, block_size={block_size}", flush=True)
+
+        (sampled,) = llm.generate(
+            prompts[:1],
+            SamplingParams(max_tokens=3, temperature=0, ignore_eos=True),
+            use_tqdm=False,
+        )
+        assert sampled.finished and len(sampled.outputs[0].token_ids) == 3
+        print("ORDINARY ADD: generated 3 tokens", flush=True)
 
         def submit(
-            steps: int, trie_ids: list[int] | None = None, *, result_width: int | None = None
+            steps: int,
+            trie_ids: list[int] | None = None,
+            *,
+            result_width: int | None = None,
+            size: int = len(ROWS),
         ) -> list[CompactBeamSearchOutput]:
             params = BeamSearchParams(
                 beam_width=4,
@@ -57,7 +76,7 @@ def _offline(model: str, config: str) -> None:
                 result_width=result_width,
             )
             outputs: list[CompactBeamSearchOutput] = llm.beam_search(
-                prompts, params, trie_ids=trie_ids, output_mode="compact"
+                prompts[:size], params, trie_ids=trie_ids, output_mode="compact"
             )
             return outputs
 
@@ -68,18 +87,33 @@ def _offline(model: str, config: str) -> None:
         assert RESULT_WIDTH_ERROR in str(invalid_width.value)
         assert all(len(item.sequences) == 1 for item in submit(3, result_width=1))
         with pytest.raises(VLLMValidationError, match=TRIE_ADMISSION_ERROR):
-            submit(3, [0, 1])
+            submit(3, [0, 1, 0, 0])
         assert not llm.llm_engine.has_unfinished_requests()
         result = submit(3)
         assert [item.prompt_token_ids for item in result] == list(map(tuple, ROWS))
         assert all(len(item.sequences) == 4 for item in result)
         assert all(len(beam.token_ids) == 3 for item in result for beam in item.sequences)
+        single = submit(3, size=1)[0]
+        assert single.prompt_token_ids == tuple(ROWS[0])
+        assert [beam.token_ids for beam in single.sequences] == [
+            beam.token_ids for beam in result[0].sequences
+        ]
         assert submit(3) == result
+        print("BEAM: verified B=1 and B=4", flush=True)
 
 
 def _http(address: str, model: Path) -> None:
     import requests
 
+    base_url = f"http://{address}"
+    ordinary = dict(
+        model=str(model),
+        prompt=ROWS[0],
+        max_tokens=3,
+        temperature=0,
+        ignore_eos=True,
+        return_token_ids=True,
+    )
     body = dict(
         model=str(model),
         request_id="trie-admission",
@@ -92,9 +126,13 @@ def _http(address: str, model: Path) -> None:
     )
 
     def submit(
-        steps: int, trie_ids: list[int] | None = None, *, result_width: int | None = None
+        steps: int,
+        trie_ids: list[int] | None = None,
+        *,
+        result_width: int | None = None,
+        rows: list[list[int]] = ROWS,
     ) -> requests.Response:
-        payload = {**body, "max_tokens": steps}
+        payload = {**body, "max_tokens": steps, "prompt": rows}
         xargs: dict[str, object] = {}
         if trie_ids is not None:
             xargs["trie_ids"] = trie_ids
@@ -103,7 +141,29 @@ def _http(address: str, model: Path) -> None:
             xargs["result_width"] = result_width
         if xargs:
             payload["vllm_xargs"] = xargs
-        return requests.post(f"http://{address}/v1/completions", json=payload, timeout=90)
+        return requests.post(f"{base_url}/v1/completions", json=payload, timeout=90)
+
+    def sample() -> requests.Response:
+        return requests.post(f"{base_url}/v1/completions", json=ordinary, timeout=90)
+
+    sampled = sample()
+    assert sampled.status_code == 200, sampled.text
+    assert len(sampled.json()["choices"][0]["token_ids"]) == 3
+
+    for mode in ("wait", "abort"):
+        paused = requests.post(f"{base_url}/pause", params={"mode": mode}, timeout=30)
+        assert paused.status_code == 200, paused.text
+        try:
+            for denied in (sample(), submit(3, rows=ROWS[:2])):
+                assert denied.status_code == 503, denied.text
+                assert denied.json()["error"]["type"] == "ServiceUnavailableError"
+        finally:
+            resumed = requests.post(f"{base_url}/resume", timeout=30)
+            assert resumed.status_code == 200, resumed.text
+        assert submit(3, rows=ROWS[:2]).status_code == 200
+
+    too_many_tokens = submit(3, rows=[*ROWS[:3], [*ROWS[3], 19]])
+    assert too_many_tokens.status_code == 503, too_many_tokens.text
 
     invalid = submit(4)
     assert invalid.status_code == 400, invalid.text
@@ -113,7 +173,7 @@ def _http(address: str, model: Path) -> None:
     narrowed = submit(3, result_width=1)
     assert narrowed.status_code == 200, narrowed.text
     assert len(narrowed.json()["choices"]) == len(ROWS)
-    rejected = submit(3, [0, 1])
+    rejected = submit(3, [0, 1, 0, 0])
     assert rejected.status_code == 400, rejected.text
     assert TRIE_ADMISSION_ERROR in rejected.json()["error"]["message"]
 
@@ -124,7 +184,7 @@ def _http(address: str, model: Path) -> None:
         return items
 
     result = choices()
-    assert [item["index"] for item in result] == list(range(8))
+    assert [item["index"] for item in result] == list(range(len(ROWS) * 4))
     assert [item["prompt_token_ids"] for item in result[::4]] == ROWS
     assert all(len(item["token_ids"]) == 3 for item in result)
     assert choices() == result
@@ -148,7 +208,7 @@ def _grpc(address: str) -> None:
             requests=[
                 pb.GenerateRequest(
                     request_id=f"trie-admission-{index}",
-                    trie_id=index,
+                    trie_id=int(index == 1),
                     tokenized=pb.TokenizedInput(input_ids=row),
                     sampling_params=pb.SamplingParams(
                         max_tokens=3, temperature=0.0, ignore_eos=True, n=4
@@ -164,6 +224,12 @@ def _grpc(address: str) -> None:
         assert TRIE_ADMISSION_ERROR in rejected.value.details()
         # Retry the same request IDs so a stale frontend registration is observable.
         batch.requests[1].trie_id = 0
+        tokens = batch.requests[-1].tokenized.input_ids
+        tokens.append(19)
+        with pytest.raises(grpc.RpcError) as overloaded:
+            stub.GenerateBatch(batch, timeout=90)
+        assert overloaded.value.code() == grpc.StatusCode.UNAVAILABLE
+        del tokens[-1]
         retried = stub.GenerateBatch(batch, timeout=90)
         assert retried.batch_id == batch.batch_id
         assert [item.request_id for item in retried.items] == [
@@ -196,8 +262,11 @@ def _grpc(address: str) -> None:
 @pytest.mark.slow
 @pytest.mark.model_test
 @pytest.mark.timeout(420)
-@pytest.mark.parametrize("entrypoint", ["offline", "http", "grpc"])
-def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str) -> None:
+@pytest.mark.parametrize(
+    ("entrypoint", "block_size"),
+    [("offline", 16), ("offline", 64), ("http", 64), ("grpc", 64)],
+)
+def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: int) -> None:
     import torch
 
     from examples.online_serving.grpc.prepare_model import prepare_model
@@ -210,20 +279,22 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str) -> None:
     model, config = prepare_model(tmp_path)
     env = dict(
         os.environ,
-        VLLM_USE_V2_MODEL_RUNNER="0",
+        VLLM_ENABLE_V1_MULTIPROCESSING="1",
         VLLM_WORKER_MULTIPROC_METHOD="spawn",
         HF_HUB_OFFLINE="1",
-        PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]),
     )
+    env.pop("PYTHONPATH", None)
+    env.pop("VLLM_USE_V2_MODEL_RUNNER", None)
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     address = f"127.0.0.1:{port}"
     if entrypoint == "offline":
-        cmd = [sys.executable, __file__, str(model), str(config)]
+        cmd = [sys.executable, "-I", __file__, str(model), str(config), str(block_size)]
     else:
         cmd = [
             sys.executable,
+            "-I",
             "-m",
             "vllm_gr.entrypoints.cli.main",
             "serve",
@@ -246,17 +317,30 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str) -> None:
             "128",
             "--max-num-seqs",
             "16",
-            "--gpu-memory-utilization",
-            "0.1",
+            "--max-num-queued-reqs",
+            str(len(ROWS)),
+            "--max-num-queued-tokens",
+            str(sum(map(len, ROWS))),
+            "--kv-cache-memory-bytes",
+            str(KV_CACHE_BYTES),
+            "--block-size",
+            str(block_size),
             "--enforce-eager",
         ]
         if entrypoint == "grpc":
             cmd.append("--grpc")
+        else:
+            env["VLLM_SERVER_DEV_MODE"] = "1"
 
     log = tmp_path / "engine.log"
     with log.open("w") as stream:
         child = subprocess.Popen(
-            cmd, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True
+            cmd,
+            cwd=tmp_path,
+            env=env,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
         try:
             if entrypoint == "offline":

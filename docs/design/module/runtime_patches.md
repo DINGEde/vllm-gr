@@ -83,29 +83,6 @@ Scheduling attaches Beam stage and retirement metadata to native scheduler
 outputs. Logical token accounting and outstanding worker receipts must agree
 before the next owner can be admitted.
 
-## GR-PATCH-022 — Prefix-cache hash memoization
-
-Scope: `core`; backend ID: `null`
-
-Bounded per-process memoization avoids hashing identical prefix blocks and
-prompts repeatedly. Reinstallation checks the wrappers and the EngineCore
-binding that constructs the hasher.
-
-## GR-PATCH-011 - CUDA array staging
-
-Scope: `backend`; backend ID: `cuda`
-
-Owner: `vllm_gr/v1/worker/cuda/numpy_staging.py`
-
-Installer: `vllm_gr.v1.worker.cuda.numpy_staging.install_numpy_staging`
-
-`CudaGRWorker` retains native V2 buffer objects and installs bulk NumPy staging.
-The native Worker and Runner execution classes are unchanged; GR execution is
-implemented by subclasses. The staging hook preserves asynchronous transfer
-lifetime and handles received read-only arrays.
-
-Risk: `high`; process roles: `gpu_worker`
-
 ## GR-PATCH-012 - Ascend stage projection updates
 
 Scope: `backend`; backend ID: `ascend`

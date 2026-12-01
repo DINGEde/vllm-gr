@@ -83,6 +83,13 @@ def patch_grpc_server(*, admin_host: str = "127.0.0.1", admin_port: int | None =
         def enable_reflection(service_names, server):
             reflection.enable_server_reflection(service_names, server, pool=pool)
 
+        wait_for_requests = upstream._wait_for_requests
+
+        async def wait_for_requests_and_cleanup(rpcs, engine, inflight):
+            await wait_for_requests(rpcs, engine, inflight)
+            await drain_async_cleanup()
+
+        replace(upstream, "_wait_for_requests", wait_for_requests_and_cleanup)
         replace(upstream, "vllm_engine_pb2", pb)
         replace(
             upstream,

@@ -287,8 +287,8 @@ def test_npu_graph_example_requires_replay_only_for_decode(
 @pytest.mark.parametrize(  # type: ignore[misc]
     "backend,override,expected",
     [
-        ("cuda", None, "1"),
-        ("cuda", "", "1"),
+        ("cuda", None, None),
+        ("cuda", "", ""),
         ("cuda", "0", "0"),
         ("npu", None, "0"),
         ("npu", "1", "0"),
@@ -299,7 +299,7 @@ def test_offline_example_selects_model_runner(
     tmp_path: Path,
     backend: str,
     override: str | None,
-    expected: str,
+    expected: str | None,
 ) -> None:
     key = "VLLM_USE_V2_MODEL_RUNNER"
     monkeypatch.setenv(key, "0")
@@ -322,7 +322,7 @@ def test_offline_example_selects_model_runner(
 
     example.main()
 
-    assert os.environ[key] == expected
+    assert os.environ.get(key) == expected
 
 
 @pytest.mark.l1  # type: ignore[misc]

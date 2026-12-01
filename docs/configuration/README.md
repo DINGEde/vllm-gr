@@ -110,22 +110,11 @@ vLLM requires an explicit budget at least as large as the model length.
 
 ## ModelRunner selection
 
-The vLLM ModelRunner executes model work on the device. For the library and
-general CLI, set `VLLM_USE_V2_MODEL_RUNNER` before importing vLLM or starting
-the CLI.
-
-| Setting | CUDA | Ascend |
-| --- | --- | --- |
-| Unset or `0` | ModelRunner V1, the vLLM-GR default | ModelRunner V1, required for Beam search |
-| `1` | Opt-in [ModelRunner V2](../design/module/model_runner_v2.md) for supported Beam workloads | Use `0` for Beam search |
-
-The CUDA direct offline Beam, HTTP serving and OneRec gRPC examples select
-ModelRunner V2 when the variable is unset. See the
-[example defaults](../../examples/README.md#choose-a-modelrunner) for the
-offline thinking path and the gRPC smoke test.
+vLLM 0.34.0 uses [CUDA ModelRunner V2](../design/module/model_runner_v2.md)
+for the Python and CLI entry points. Remove the old
+`VLLM_USE_V2_MODEL_RUNNER` setting from CUDA launch scripts.
 
 Some logs and tests use the name "Beam Search V1" for the Beam execution path.
-The same path can use either ModelRunner on CUDA within the supported scope.
 The [constraint table formats](constraint_tables.md#build) describe the catalog
 artifact layout and have their own version identifiers.
 

@@ -37,7 +37,7 @@ class CudaStageHooksV1(CudaStageHooks):
         """Run one beam-decode forward, returning hidden states."""
         from vllm.config import CUDAGraphMode
         from vllm.forward_context import set_forward_context
-        from vllm.v1.cudagraph_dispatcher import BatchDescriptor
+        from vllm.forward_context import BatchDescriptor
 
         worker = self.worker
         with set_forward_context(

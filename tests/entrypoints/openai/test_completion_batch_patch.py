@@ -87,6 +87,7 @@ class _BatchSelf:
         del request
 
     _get_session_id = staticmethod(OpenAIServingCompletion._get_session_id)
+    _get_priority = staticmethod(OpenAIServingCompletion._get_priority)
 
     async def _get_trace_headers(self, headers: Any) -> None:
         del headers
@@ -162,6 +163,7 @@ def make_request() -> Callable[..., Any]:
             "truncate_prompt_tokens": None,
             "request_id": "request-0",
             "session_id": None,
+            "priority": 0,
             "vllm_xargs": None,
             "to_beam_search_params": lambda tokens, _defaults: {"max_tokens": tokens},
         }
@@ -289,13 +291,18 @@ def test_a_list_that_cannot_batch_runs_the_original_handler(
     assert reason in logged_reason
 
 
+@pytest.mark.parametrize("cache_enabled", [False, True])  # type: ignore[misc]
 def test_a_batch_renders_and_submits_once_at_capacity(
     make_serving: Callable[..., _BatchSelf],
     make_request: Callable[..., Any],
     delegate: list[Any],
     logged: Mock,
+    cache_enabled: bool,
 ) -> None:
-    serving = make_serving(max_num_batched_tokens=40)
+    serving = make_serving(max_num_batched_tokens=39 if cache_enabled else 40)
+    serving.engine_client.vllm_config.cache_config = SimpleNamespace(
+        enable_prefix_caching=cache_enabled
+    )
     to_params = Mock(return_value={"max_tokens": 990})
     request = make_request(to_beam_search_params=to_params)
     assert _batch_size(serving, request) == 4

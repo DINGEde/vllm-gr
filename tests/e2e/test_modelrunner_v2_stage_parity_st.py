@@ -271,9 +271,9 @@ def test_modelrunner_v2_stage_parity(tmp_path: Path) -> None:
     if not torch.cuda.is_available():
         pytest.skip("OneRec V2 requires CUDA")
     env = dict(os.environ)
+    env.pop("VLLM_USE_V2_MODEL_RUNNER", None)
     env.update(
         USE_TF="0",
-        VLLM_USE_V2_MODEL_RUNNER="1",
         VLLM_ENABLE_V1_MULTIPROCESSING="1",
         VLLM_WORKER_MULTIPROC_METHOD="spawn",
         VLLM_GR_TEST_WIDTH="128",

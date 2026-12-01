@@ -21,7 +21,6 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
     backend_id = "cuda"
     beam_attention_layout = "cuda"
     canonical_constraint_backend = "cuda"
-    default_use_v2_model_runner = False
     default_worker_decision = True
     supports_unconstrained = True
     supports_dynamic_width = True
@@ -37,14 +36,6 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
             raise ValueError("CUDA does not support npu_decode_execution='xllm'")
         if gr.beam_sid_stage_vocab:
             raise ValueError("beam.sid_stage_vocab requires NPU ModelRunner V1")
-        compilation = getattr(config, "compilation_config", None)
-        if (
-            gr.beam_max_width is not None
-            and not getattr(config, "use_v2_model_runner", False)
-            and compilation is not None
-            and compilation.backend == "inductor"
-        ):
-            compilation.inductor_compile_config.setdefault("dynamic_scale_rblock", False)
 
     def check_environment(self) -> dict[str, str]:
         from ..compat import check_vllm_runtime

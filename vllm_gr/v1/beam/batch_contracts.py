@@ -73,11 +73,10 @@ def to_int64_tokens(
 ) -> np.ndarray:
     """Normalize edge token values into the canonical GR token array.
 
-    ndarray inputs must already satisfy the contract because the engine hashes
-    raw token bytes: dtype, shape and contiguity are part of the cache-key
-    identity. Python sequences unbox once through ``array.array`` (about twice
-    as fast as ``np.asarray``) and fail closed on non-integers or int64
-    overflow instead of silently truncating.
+    ndarray inputs must already satisfy the wire format's dtype, shape and
+    contiguity. Python sequences unbox through ``array.array`` and reject
+    non-integers and int64 overflow. EngineCore converts the canonical array
+    to signed int32 before constructing the native Request.
     """
     if isinstance(values, np.ndarray):
         if (

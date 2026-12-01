@@ -41,7 +41,6 @@ def apply_sliced_logits_patch() -> bool:
 
     try:
         from vllm.model_executor.layers.logits_processor import LogitsProcessor
-        from vllm.v1.sample.sampler import Sampler
 
         original_get_logits = LogitsProcessor._get_logits
 
@@ -64,28 +63,8 @@ def apply_sliced_logits_patch() -> bool:
 
         LogitsProcessor._get_logits = patched_get_logits
 
-        try:
-            original_gather = Sampler.gather_logprobs
-
-            def patched_gather_logprobs(logprobs, num_logprobs, token_ids, *args, **kwargs):
-                if logprobs is not None and logprobs.numel() > 0:
-                    num_logprobs = min(num_logprobs, logprobs.size(-1))
-                return original_gather(logprobs, num_logprobs, token_ids, *args, **kwargs)
-
-            Sampler.gather_logprobs = staticmethod(patched_gather_logprobs)
-        except Exception as exc:
-            logger.debug("vllm_gr: Could not patch Sampler.gather_logprobs: %s", exc)
-
-        # V2 ModelRunner: sampling lives in the new worker-local module, whose
-        # ``compute_topk_scores`` does the same torch.topk the V1
-        # ``gather_logprobs`` clamp above protects. With a narrow catalog
-        # vocabulary slice the logits have far fewer columns than the request's
-        # num_logprobs (e.g. an impossible 3-token catalog slices to a single
-        # column), and the unclamped topk raises "selected index k out of
-        # range". The callers bind the function into their own module
-        # namespace (``from ... import compute_topk_scores``), so the clamp
-        # must be installed on every importer's binding, not just the defining
-        # module.
+        # A narrow vocabulary slice can have fewer logits than requested
+        # logprobs. Patch the defining function and its bound V2 aliases.
         try:
             from vllm.v1.worker.gpu.sample import logprob as v2_logprob
 

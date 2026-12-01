@@ -14,15 +14,9 @@ vllm check-env --gr --npu    # Require the Ascend NPU platform
 
 The command runs the environment check supplied by the selected GR platform.
 `--npu` additionally requires an Ascend native platform, including when an
-installed GR plugin handles it. The built-in CUDA and Ascend implementations
-support vLLM 0.30.0. The built-in Ascend class checks the following runtime.
-
-| Item | Required |
-| --- | --- |
-| `vllm` | 0.30.0 |
-| `vllm-ascend` | 0.30.0rc2 |
-| `triton-ascend` | 3.6.0 |
-| `triton` module | Provides `triton._C.libtriton.ascend` |
+installed GR plugin handles it. CUDA requires vLLM 0.34.0. The
+[Ascend 0.30 guide](../getting_started/installation/npu.md) documents the
+earlier vendor stack.
 
 The Triton check imports the module that Python actually resolves. Installing
 the `triton-ascend` distribution is not sufficient on its own: a standard
@@ -35,7 +29,7 @@ validated item:
 
 ```text
 vLLM-GR environment check passed
-  vllm: 0.30.0
+  vllm: 0.34.0
   platform: cuda
 ```
 

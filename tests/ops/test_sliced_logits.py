@@ -461,7 +461,7 @@ def test_v2_compute_topk_scores_clamped_to_sliced_width(
     width: int,
     num_logprobs: int,
 ) -> None:
-    """Check all 0.30 importer bindings and score modes against dense results."""
+    """Check all ModelRunner V2 importer bindings and score modes against dense results."""
     import importlib
 
     from vllm_gr.v1.worker import sliced_logits_patch

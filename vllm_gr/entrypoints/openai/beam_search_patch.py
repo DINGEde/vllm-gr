@@ -19,6 +19,8 @@ _SUBMIT_REQUEST_ID_PATCH_MARKER = "_vllm_gr_submit_request_id_patch"
 _COMPLETION_TRIE_IDS: ContextVar[Iterator[int] | None] = ContextVar(
     "completion_trie_ids", default=None
 )
+_BEAM_PREFLIGHT_COUNT: ContextVar[int | None] = ContextVar("gr_beam_preflight_count", default=None)
+_BEAM_PREFLIGHT_PATCH_MARKER = "_vllm_gr_beam_render_admission"
 
 
 def beam_search_dispatch(
@@ -29,6 +31,7 @@ def beam_search_dispatch(
     lora_request: LoRARequest | None = None,
     trace_headers: Mapping[str, str] | None = None,
     session_id: str | None = None,
+    priority: int = 0,
     *,
     trie_ids: list[int] | tuple[int, ...] | None = None,
 ) -> AsyncGenerator[RequestOutput, None]:
@@ -56,6 +59,7 @@ def beam_search_dispatch(
         lora_request=lora_request,
         trace_headers=trace_headers,
         session_id=session_id,
+        priority=priority,
         **trie_kwargs,
     )
 
@@ -68,6 +72,56 @@ def patch_beam_search():
     GenerateBaseServing.beam_search = beam_search_dispatch
     patch_admission_rejection_reporting()
     patch_completion_batch()
+    patch_beam_render_admission()
+
+
+def patch_beam_render_admission() -> None:
+    from functools import wraps
+
+    from vllm.entrypoints.generate.base.serving import GenerateBaseServing
+    from vllm.entrypoints.openai.chat_completion.serving import OpenAIServingChat
+    from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion
+    from vllm.renderers.inputs.preprocess import prompt_to_seq
+
+    from vllm_gr.config import GRConfig
+
+    preflight = GenerateBaseServing._preflight
+    if not getattr(preflight, _BEAM_PREFLIGHT_PATCH_MARKER, False):
+
+        @wraps(preflight)
+        def preflight_with_beam_count(self, n=1):
+            count = _BEAM_PREFLIGHT_COUNT.get()
+            return preflight(self, n if count is None else count)
+
+        setattr(preflight_with_beam_count, _BEAM_PREFLIGHT_PATCH_MARKER, True)
+        GenerateBaseServing._preflight = preflight_with_beam_count
+
+    def wrap(render, count_prompts):
+        if getattr(render, _BEAM_PREFLIGHT_PATCH_MARKER, False):
+            return render
+
+        @wraps(render)
+        async def render_with_beam_count(self, request):
+            active = (
+                request.use_beam_search
+                and GRConfig.from_vllm_config(self.engine_client.vllm_config).beam_max_width
+                is not None
+            )
+            # Keep the original request, including changes made by the renderer.
+            token = _BEAM_PREFLIGHT_COUNT.set(count_prompts(request) if active else None)
+            try:
+                return await render(self, request)
+            finally:
+                _BEAM_PREFLIGHT_COUNT.reset(token)
+
+        setattr(render_with_beam_count, _BEAM_PREFLIGHT_PATCH_MARKER, True)
+        return render_with_beam_count
+
+    OpenAIServingChat.render_chat_request = wrap(OpenAIServingChat.render_chat_request, lambda _: 1)
+    OpenAIServingCompletion.render_completion_request = wrap(
+        OpenAIServingCompletion.render_completion_request,
+        lambda request: len(prompt_to_seq(request.prompt)) if request.prompt is not None else 1,
+    )
 
 
 def patch_admission_rejection_reporting():

@@ -66,9 +66,10 @@ extension of vLLM.
 
 ## Getting started
 
-Install vLLM-GR on a [CUDA GPU or Ascend NPU](getting_started/installation/README.md),
+Install vLLM-GR with [vLLM 0.34.0 on CUDA](getting_started/installation/gpu.md),
 then run the [OneRec quickstart](getting_started/quickstart.md) to generate
-your first ranked candidates. Both device paths require upstream vLLM 0.30.0.
+your first ranked candidates. The [Ascend guide](getting_started/installation/npu.md)
+describes the 0.30 vendor stack.
 
 The first release includes CUDA and Ascend inference and
 [experimental gRPC serving](serving/grpc.md). See the

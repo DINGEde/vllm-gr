@@ -18,24 +18,24 @@ surface only.
 
 <a id="enable-gr-dispatch"></a>
 
-### Enable `vllm ... --gr` on vLLM 0.30.0
+### Enable `vllm ... --gr` on vLLM 0.34.0
 
 The native `vllm` executable is provided by vLLM. Apply the
-[vLLM 0.30.0 CLI patch](patches/vllm-0.30.0-gr-cli.patch) to enable
+[vLLM 0.34.0 CLI patch](patches/vllm-0.34.0-gr-cli.patch) to enable
 GR dispatch. With the target virtual environment active, set `gr_checkout` to
-the absolute path of this GR checkout. For a wheel installation of vLLM 0.30.0,
+the absolute path of this GR checkout. For a wheel installation of vLLM 0.34.0,
 run:
 
 ```bash
 python -m pip show vllm
 site_packages=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
-gr_cli_patch="$gr_checkout/docs/cli/patches/vllm-0.30.0-gr-cli.patch"
+gr_cli_patch="$gr_checkout/docs/cli/patches/vllm-0.34.0-gr-cli.patch"
 patch --dry-run --forward -d "$site_packages" -p1 < "$gr_cli_patch" &&
   patch --forward -d "$site_packages" -p1 < "$gr_cli_patch"
 ```
 
-For an editable vLLM 0.30.0 installation, use the vLLM source root in place of
-`$site_packages`. Reapply the patch after reinstalling vLLM 0.30.0, if needed.
+For an editable vLLM 0.34.0 installation, use the vLLM source root in place of
+`$site_packages`. Reapply the patch after reinstalling vLLM 0.34.0, if needed.
 Commands without the GR switch continue through vLLM's normal CLI.
 
 !!! important "GR dispatch and forwarded options"

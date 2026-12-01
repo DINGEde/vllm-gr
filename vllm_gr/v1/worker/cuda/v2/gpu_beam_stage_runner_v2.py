@@ -184,8 +184,7 @@ class CudaStageHooksV2(CudaStageHooks):
         capture: bool,
     ) -> torch.Tensor:
         from vllm.config import CUDAGraphMode
-        from vllm.forward_context import set_forward_context
-        from vllm.v1.cudagraph_dispatcher import BatchDescriptor
+        from vllm.forward_context import BatchDescriptor, set_forward_context
 
         worker = self.worker
         # The V2 model is torch.compile'd (no _model_forward helper).  Capture
@@ -289,10 +288,7 @@ class CudaStageHooksV2(CudaStageHooks):
 
     def consume_native_state(self, scheduler_output: Any) -> None:
         worker = self.worker
-        # Preserve native lifecycle and KV updates on every dispatch. Native
-        # add_requests also refreshes sampler UVA buffers when its request
-        # list is empty; GR sampling bypasses that sampler, so avoid those
-        # copies on persistent decode and retirement frames.
+        # Preserve native lifecycle and KV updates on every dispatch.
         worker.finish_requests(scheduler_output)
         worker.free_states(scheduler_output)
         if scheduler_output.scheduled_new_reqs:

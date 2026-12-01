@@ -14,7 +14,6 @@ import torch
 from numpy.typing import NDArray
 from vllm.v1.utils import CpuGpuBuffer
 from vllm.v1.worker.block_table import MultiGroupBlockTable
-from vllm.v1.worker.gpu_model_runner import GPUModelRunner
 
 from vllm_gr.v1.beam.dispatch import GRStageKind
 from vllm_gr.v1.worker.cuda.v1.gpu_model_runner_patch import (
@@ -26,6 +25,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is u
 # pytest parametrization decorators are untyped under strict mypy.
 # mypy: disable-error-code="misc"
 
+GPUModelRunner = pytest.importorskip("vllm.v1.worker.gpu_model_runner").GPUModelRunner
 NATIVE_PREPARE = inspect.unwrap(GPUModelRunner._prepare_inputs)
 BUFFER_NAMES = (
     "input_ids",

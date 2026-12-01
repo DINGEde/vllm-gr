@@ -27,7 +27,7 @@ python -m pip --version
 
 ### Install vLLM-GR
 
-The CUDA package contract pins `vllm==0.30.0`. The platform-specific
+The CUDA package contract pins `vllm==0.34.0`. The platform-specific
 requirements are selected automatically; do not install a different vLLM
 version into the same environment.
 
@@ -53,9 +53,8 @@ python -m pip check
 ```
 
 Shared dependencies come from `requirements/common.txt`, while CUDA adds the
-vLLM runtime from `requirements/cuda.txt`. There is no CUDA extra. The Ascend
-path is validated on the vLLM-Ascend 0.30.0rc2 vendor image; see the
-[Ascend installation guide](npu.md) before attempting an NPU environment.
+vLLM runtime from `requirements/cuda.txt`. There is no CUDA extra. This upgrade targets CUDA.
+The [Ascend installation guide](npu.md) describes the previous 0.30 vendor stack.
 
 If you have `uv` installed, you can use it with the same target and dependency
 contract.
@@ -70,7 +69,7 @@ Torch for backend detection.
 ### Enable the GR CLI and verify the runtime
 
 Follow the [CLI dispatch patch instructions](../../cli/README.md#command-form-and-installation)
-for the active vLLM 0.30.0 installation. For a wheel, apply the patch in the
+for the active vLLM 0.34.0 installation. For a wheel, apply the patch in the
 interpreter's site-packages. For editable vLLM, apply it at the vLLM source
 root. Then run the environment check in the same shell.
 
@@ -81,6 +80,14 @@ vllm check-env --gr
 The command validates the vLLM version and reports the selected platform. See
 [check-env](../../cli/check_env.md) for the checks and the output format.
 
+## Upgrade from 0.30
+
+Rebuild compiled constraint tables with the tokenizer in the 0.34 environment
+before replacing a running instance. The tokenizer digest includes the special
+token assignments reported by the installed tokenizer libraries. It can change
+with the runtime even when the model snapshot is the same. Update the artifact
+and tokenizer digests in the GR config together.
+
 ## Quick start
 
 - [Run OneRec offline](../quickstart.md#cuda) with a
@@ -88,7 +95,7 @@ The command validates the vLLM version and reports the selected platform. See
 - [Serve OneRec over HTTP](../../../examples/online_serving/beam_search/README.md)
   to start `vllm serve MODEL --gr` and send an OpenAI-compatible request.
 - [OneRec asynchronous Beam search](../../user_guide/onerec_quickstart.md)
-  covers catalog compilation and `GRLLM.beam_search()` with ModelRunner V1.
+  covers catalog compilation and `GRLLM.beam_search()` with CUDA ModelRunner V2.
 - [Beam configuration reference](../../../examples/offline_inference/beam_search/README.md):
   device selection, graph policy, and generation limits.
 

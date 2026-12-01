@@ -21,8 +21,7 @@ import torch
 from vllm.compilation.cuda_graph import CUDAGraphWrapper
 from vllm.config import CompilationConfig, VllmConfig
 from vllm.config.compilation import CUDAGraphMode as Mode
-from vllm.forward_context import get_forward_context, set_forward_context
-from vllm.v1.cudagraph_dispatcher import BatchDescriptor
+from vllm.forward_context import BatchDescriptor, get_forward_context, set_forward_context
 from vllm.v1.worker.gpu import cudagraph_utils as native
 
 from vllm_gr.config import GRConfig
@@ -40,18 +39,13 @@ from vllm_gr.v1.worker.model_runner_patch import make_load_model_with_constraint
 def test_native_capture_replay_fixed_output_and_piecewise_recovery(
     monkeypatch: pytest.MonkeyPatch, fail_full: bool | str
 ) -> None:
-    from vllm.compilation import monitor
-
     gc.collect()
-    # The production runner opens this window before calling the manager.
-    # Other graph tests may have closed it earlier in the same process.
-    monkeypatch.setattr(monitor, "cudagraph_capturing_enabled", True)
     config = VllmConfig(
         compilation_config=CompilationConfig(cudagraph_mode=Mode.FULL_AND_PIECEWISE)
     )
     config.scheduler_config.max_num_seqs = 1
     config.scheduler_config.max_num_batched_tokens = 256
-    config.compilation_config.cudagraph_capture_sizes = [1, 16, 128, 256]
+    config.compilation_config.prefill_cudagraph_capture_token_sizes = [1, 16, 128, 256]
     # This test exercises the native capture budget, including 1 and 16.
     GRConfig(deployment=DeploymentOptions(prefill_token_buckets=None)).write_to_vllm_config(config)
     device = torch.device("cuda:0")
@@ -61,22 +55,24 @@ def test_native_capture_replay_fixed_output_and_piecewise_recovery(
     monkeypatch.setattr(native, "is_global_first_rank", lambda: False)
 
     @contextmanager
-    def graph_capture(device: torch.device) -> Iterator[None]:
-        stream = torch.cuda.Stream(device=device)
+    def graph_capture(
+        device: torch.device, stream: torch.cuda.Stream | None = None
+    ) -> Iterator[SimpleNamespace]:
+        stream = stream or torch.cuda.Stream(device=device)
         current = torch.cuda.current_stream(device)
         stream.wait_stream(current)
         with torch.cuda.stream(stream):
-            yield
+            yield SimpleNamespace(stream=stream)
         current.wait_stream(stream)
 
     monkeypatch.setattr(native, "graph_capture", graph_capture)
     monkeypatch.setattr(
         native,
         "prepare_inputs_to_capture",
-        lambda *args, **kwargs: native.AttentionState({}, {}),
+        lambda *args, **kwargs: ({}, {}),
     )
     monkeypatch.setattr(native, "has_compiled_submodule", lambda model: True)
-    original = native.ModelCudaGraphManager(config, device, Mode.FULL_AND_PIECEWISE, 1)
+    original = native.ModelCudaGraphManager(config, device, Mode.FULL_AND_PIECEWISE, {1: 1})
     runner = SimpleNamespace(
         cudagraph_manager=original,
         vllm_config=config,
@@ -117,7 +113,12 @@ def test_native_capture_replay_fixed_output_and_piecewise_recovery(
         def compute(self, x: torch.Tensor) -> torch.Tensor:
             return (x[:, None] + self.offset).expand(-1, 4).contiguous()
 
-        def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+        def forward(
+            self,
+            input_ids: torch.Tensor,
+            positions: torch.Tensor,
+            intermediate_tensors: Any = None,
+        ) -> torch.Tensor:
             if (
                 self.failure
                 and input_ids.numel() == 128

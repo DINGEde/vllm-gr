@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+import torch
 import vllm.platforms
 from vllm.v1.attention import selector
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
@@ -36,9 +37,14 @@ def test_gr_selection_uses_selected_platform_and_isolates_native_cache(
     geometry = object()
     for enabled in (False, True, False):
         monkeypatch.setattr(selector_patch, "_gr_attention_is_custom", lambda: enabled)
-        assert installed(backend, geometry) is (list if enabled else dict)
-    assert calls.call_count == 1
-    choose.assert_called_once_with(backend, geometry, num_heads=None)
+        assert installed(
+            backend=backend,
+            attn_selector_config=geometry,
+            num_heads=16,
+            _run_kv_cache_dtype="auto",
+        ) is (list if enabled else dict)
+    calls.assert_called_once_with(backend, geometry, num_heads=16, _run_kv_cache_dtype="auto")
+    choose.assert_called_once_with(backend, geometry, num_heads=16)
     assert vllm.platforms.current_platform is original_platform
 
 
@@ -93,4 +99,30 @@ def test_real_engine_context_controls_the_bridge(monkeypatch: pytest.MonkeyPatch
         with set_current_vllm_config(config):
             assert selector._cached_get_attn_backend(None, 64) is expected
     assert registry._ATTN_OVERRIDES == before
-    native.assert_called_once_with(None, 64, num_heads=None)
+    native.assert_called_once_with(None, 64, num_heads=None, _run_kv_cache_dtype=None)
+
+
+def test_public_selector_preserves_runwide_dtype_in_native_cache_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vllm.config import VllmConfig, set_current_vllm_config
+
+    choose = Mock(side_effect=["builtins.list", "builtins.tuple"])
+    monkeypatch.setattr(vllm.platforms.current_platform, "get_attn_backend_cls", choose)
+    monkeypatch.setattr(selector, "_cached_get_attn_backend", selector._cached_get_attn_backend)
+    selector_patch.clear_attention_backend_cache()
+    selector_patch.install_gr_attention_selector()
+
+    plain, quantized = VllmConfig(), VllmConfig()
+    plain.cache_config.cache_dtype = "auto"
+    quantized.cache_config.cache_dtype = "fp8"
+    try:
+        for config, expected in ((plain, list), (quantized, tuple), (plain, list)):
+            with set_current_vllm_config(config):
+                assert (
+                    selector.get_attn_backend(128, torch.bfloat16, "auto", num_heads=16) is expected
+                )
+    finally:
+        selector_patch.clear_attention_backend_cache()
+    assert choose.call_count == 2
+    assert choose.call_args_list[0] == choose.call_args_list[1]

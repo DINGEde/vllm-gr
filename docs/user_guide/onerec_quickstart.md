@@ -2,14 +2,14 @@
 
 <a id="onerec-v1-asynchronous-scheduling-on-cuda"></a>
 
-Run a catalog-constrained OneRec-1.7B request with ModelRunner V1 and
+Run a catalog-constrained OneRec-1.7B request with CUDA ModelRunner V2 and
 asynchronous scheduling. The offline `GRLLM.beam_search()` example covers
 Prefill, Decode and candidate selection on CUDA. To start a server, use
 the [OneRec serving example](../../examples/online_serving/beam_search/README.md).
 
 ## 1. Check the environment
 
-Use a CUDA GPU, Python 3.11, 3.12, or 3.13, vLLM 0.30.0, and the matching
+Use a CUDA GPU, Python 3.11, 3.12, or 3.13, vLLM 0.34.0, and the matching
 `vllm-gr` installation. Follow the [CUDA installation guide](../getting_started/installation/gpu.md).
 From the repository root, verify the environment:
 
@@ -96,12 +96,11 @@ Save the following text as a UTF-8 prompt file.
 Video history: <|sid_begin|><s_a_346><s_b_6566><s_c_5603><|sid_end|>. Recommend the next video.
 ```
 
-Save it as `$ONEREC_WORKDIR/prompt.txt`. This command selects
-[ModelRunner V1](../configuration/README.md#modelrunner-selection) explicitly.
-The CUDA example otherwise defaults to ModelRunner V2 for this workload.
+Save it as `$ONEREC_WORKDIR/prompt.txt`. The CUDA runtime uses
+[ModelRunner V2](../configuration/README.md#modelrunner-selection).
 
 ```bash
-VLLM_USE_V2_MODEL_RUNNER=0 USE_TF=0 \
+USE_TF=0 \
 python examples/offline_inference/beam_search/offline_beam_search.py \
   --model "$ONEREC_MODEL" \
   --catalog "$ONEREC_WORKDIR/video_constraint_triples.json" \
@@ -162,8 +161,7 @@ curl --fail-with-body http://127.0.0.1:8000/v1/completions \
 ```
 
 Set `gr.beam_batch_sizes` to the prompt counts a single non-streaming Beam
-completion may submit as one session. CUDA ModelRunner V1 and V2 use the same
-list for Prefill and Decode capture. The default is `[1, 2, 4]`. For example,
+completion may submit as one session. CUDA ModelRunner V2 uses the list for Prefill and Decode capture. The default is `[1, 2, 4]`. For example,
 with `--gr.beam_batch_sizes '[1,4]'`, a two-prompt completion takes the
 original per-prompt route. Separate HTTP requests are never collected here.
 
@@ -180,7 +178,7 @@ begin token appended to every prompt. If configured, a smaller
 `max_num_scheduled_tokens` also limits it. Engine KV admission remains
 authoritative; the frontend check does not guarantee device capacity.
 
-Beam search requires chunked Prefill to be disabled on both model runners.
+Beam search requires chunked Prefill to be disabled on CUDA.
 The engine rejects an incompatible configuration at startup with
 `beam_search requires enable_chunked_prefill=False`. The complete prompt
 must fit the token budget.
@@ -214,7 +212,7 @@ deploy.
 ## 5. Validate and troubleshoot
 
 With real model weights, run the system test for offline and online Beam
-search on both CUDA model runners. It covers three generated tokens,
+search on CUDA ModelRunner V2. It covers three generated tokens,
 rejection of constrained one- and two-token requests, prefix caching, graph
 replay, cancellation, reuse and resource release at return.
 Select an available GPU using the environment's existing device allocation rules:

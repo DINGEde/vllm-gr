@@ -28,8 +28,6 @@ from vllm_gr.v1.worker.runner import load_gr_model, sample_gr_tokens
 
 class CudaGRModelRunnerV2(GPUModelRunner):
     execute_model = gr.make_patched_execute_model_v2(GPUModelRunner.execute_model)
-    prepare_inputs = gr.make_patched_prepare_inputs_v2(GPUModelRunner.prepare_inputs)
-    add_requests = gr.make_patched_add_requests_v2(GPUModelRunner.add_requests)
     sample_tokens = sample_gr_tokens(gr.make_patched_sample_tokens_v2(GPUModelRunner.sample_tokens))
     capture_model = gr.make_patched_capture_model_v2(GPUModelRunner.capture_model)
     initialize_kv_cache = gr.make_patched_initialize_kv_cache_v2(GPUModelRunner.initialize_kv_cache)

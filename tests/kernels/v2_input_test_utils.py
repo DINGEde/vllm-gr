@@ -4,6 +4,7 @@
 
 # mypy: disable-error-code="no-untyped-def,no-untyped-call"
 
+from collections.abc import Collection
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -44,7 +45,7 @@ def make_prefill_metadata() -> GRStageMetadata:
     )
 
 
-def make_native_v2_worker(prompt: list[int], computed: int = 0, capacity: int = 2) -> Any:
+def make_native_v2_worker(prompt: Collection[int], computed: int = 0, capacity: int = 2) -> Any:
     from vllm.v1.worker.gpu.input_batch import InputBuffers
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
     from vllm.v1.worker.gpu.states import RequestState
@@ -53,6 +54,7 @@ def make_native_v2_worker(prompt: list[int], computed: int = 0, capacity: int = 
     worker.device = torch.device("cuda", torch.accelerator.current_device_index())
     worker.max_num_reqs = capacity
     worker.use_dcp = False
+    worker.use_pp = False
     worker.input_buffers = InputBuffers(capacity, 64, worker.device)
     worker.req_states = RequestState(capacity, 16, 64, 0, 512, worker.device)
     worker.req_states.add_request("session-0", len(prompt), prompt, computed, max_tokens=3)
@@ -62,6 +64,8 @@ def make_native_v2_worker(prompt: list[int], computed: int = 0, capacity: int = 
     worker.prompt_logprobs_worker = None
     worker.lora_state = SimpleNamespace(remove_request=Mock())
     worker.sampler = None
+    worker.speculator = None
+    worker.draft_tokens_handler = Mock()
     worker.pooling_runner = None
     worker.pp_handler = None
     worker.adaptive_verification = None

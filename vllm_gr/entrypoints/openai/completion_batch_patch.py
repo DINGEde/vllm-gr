@@ -154,7 +154,8 @@ def _batch_decline_reason(
         # One session runs one budget. Reducing every prompt to the smallest
         # would silently shorten the generation the caller asked for.
         return f"generation budgets differ across prompts: {budgets}"
-    scheduler = serving.engine_client.vllm_config.scheduler_config
+    config = serving.engine_client.vllm_config
+    scheduler = config.scheduler_config
     token_budget = scheduler.max_num_batched_tokens
     scheduled_limit = getattr(scheduler, "max_num_scheduled_tokens", None)
     if scheduled_limit is not None:
@@ -163,7 +164,8 @@ def _batch_decline_reason(
     total = sum(
         serving._extract_prompt_len(engine_input) + reserved for engine_input in engine_inputs
     )
-    if total > token_budget:
+    cache = getattr(config, "cache_config", None)
+    if not getattr(cache, "enable_prefix_caching", False) and total > token_budget:
         return f"Prefill tokens {total} exceed the scheduling budget {token_budget}"
     # The OpenAI Beam adapter maps n to beam_width, defaulting to one.
     width = getattr(request, "n", None)
@@ -224,6 +226,7 @@ async def _create_completion_batched(
         lora_request=lora_request,
         trace_headers=trace_headers,
         session_id=self._get_session_id(request, raw_request),
+        priority=self._get_priority(request, raw_request),
         trie_ids=(getattr(request, "vllm_xargs", None) or {}).get("trie_ids"),
     )
     try:
@@ -394,6 +397,7 @@ def validate_completion_batch_patch() -> str | None:
             "_log_inputs",
             "_get_trace_headers",
             "_get_session_id",
+            "_get_priority",
             "beam_search",
         )
         if not hasattr(OpenAIServingCompletion, name)

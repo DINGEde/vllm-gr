@@ -1,6 +1,7 @@
 # Ascend installation
 
-Prepare the Ascend runtime and operators, then verify the vLLM-GR installation on the NPU.
+This guide applies to the vLLM-GR 0.30 release and the matching Ascend vendor image.
+The 0.34 upgrade currently targets CUDA.
 
 ## Prerequisites
 

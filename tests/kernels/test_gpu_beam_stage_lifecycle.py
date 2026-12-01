@@ -9,7 +9,6 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from vllm.v1.worker.gpu_model_runner import GPUModelRunner
 
 from tests.kernels.beam_stage_test_utils import (
     dispatch,
@@ -188,6 +187,7 @@ def warm_stage_kernels(dtype):
 @pytest.mark.parametrize("prefix_hit", [False, True])
 @pytest.mark.parametrize("graph", [False, True])
 def test_prefill_dma_drains_before_decode_bookkeeping(monkeypatch, dtype, prefix_hit, graph):
+    GPUModelRunner = pytest.importorskip("vllm.v1.worker.gpu_model_runner").GPUModelRunner
     warm_stage_kernels(dtype)
     owner = runtime(dtype)
     worker = owner.worker

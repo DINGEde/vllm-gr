@@ -9,10 +9,15 @@ out of the native selector cache. The
 shared AttentionBackendEnum.CUSTOM registry slot is never claimed.
 """
 
+from __future__ import annotations
+
 from functools import wraps
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from vllm_gr.config import GRAttentionBackend, GRConfig
+
+if TYPE_CHECKING:
+    from vllm.config.cache import CacheDType
 
 
 def _get_current_gr_attention_backend() -> GRAttentionBackend | None:
@@ -35,7 +40,13 @@ def install_gr_attention_selector() -> None:
         return
 
     @wraps(native)
-    def select(backend: Any, attn_selector_config: Any, num_heads: int | None = None) -> Any:
+    def select(
+        backend: Any,
+        attn_selector_config: Any,
+        num_heads: int | None = None,
+        *,
+        _run_kv_cache_dtype: CacheDType | None = None,
+    ) -> Any:
         from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
         if _gr_attention_is_custom() and backend in (None, AttentionBackendEnum.CUSTOM):
@@ -47,7 +58,12 @@ def install_gr_attention_selector() -> None:
                 backend, attn_selector_config, num_heads=num_heads
             )
             return resolve_obj_by_qualname(path)
-        return native(backend, attn_selector_config, num_heads=num_heads)
+        return native(
+            backend,
+            attn_selector_config,
+            num_heads=num_heads,
+            _run_kv_cache_dtype=_run_kv_cache_dtype,
+        )
 
     setattr(select, "_vllm_gr_attention_cache_isolated", True)
     setattr(select, "cache_clear", native.cache_clear)

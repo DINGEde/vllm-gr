@@ -313,9 +313,7 @@ class BeamAttentionMetadataBuilder(AttentionMetadataBuilder[BeamAttentionMetadat
         self.compilation_config = vllm_config.compilation_config
 
         self._v2_gr_prefill_capture = (
-            self._is_cuda
-            and envs.VLLM_USE_V2_MODEL_RUNNER
-            and GRConfig.from_vllm_config(vllm_config).beam_worker_decision
+            self._is_cuda and GRConfig.from_vllm_config(vllm_config).beam_worker_decision
         )
 
         self.num_heads_q = self.model_config.get_num_attention_heads(self.parallel_config)

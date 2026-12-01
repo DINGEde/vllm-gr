@@ -41,6 +41,38 @@ _ADMISSION_REJECTION_MAX = 256
 _CLIENT_REQUEST_ID: ContextVar[str | None] = ContextVar("vllm_gr_client_request_id", default=None)
 
 
+def install_beam_queue_accounting() -> None:
+    from vllm.v1.engine.output_processor import OutputProcessor
+
+    count_requests = OutputProcessor.get_num_unfinished_requests
+    count_tokens = OutputProcessor.get_num_queued_tokens
+    if getattr(count_requests, "_gr_batch_queue_accounting", False):
+        return
+
+    @wraps(count_requests)
+    def count_requests_with_beam(self):
+        if not getattr(self, "_gr_batch_queue_accounting", False):
+            return count_requests(self)
+        return sum(
+            getattr(state.queue, "gr_queue_size", (1, 0))[0]
+            for state in self.request_states.values()
+        )
+
+    @wraps(count_tokens)
+    def count_tokens_with_beam(self):
+        if not getattr(self, "_gr_batch_queue_accounting", False):
+            return count_tokens(self)
+        return sum(
+            getattr(state.queue, "gr_queue_size", (1, state.prompt_len))[1]
+            for state in self.request_states.values()
+            if state.is_prefilling
+        )
+
+    setattr(count_requests_with_beam, "_gr_batch_queue_accounting", True)
+    OutputProcessor.get_num_unfinished_requests = count_requests_with_beam
+    OutputProcessor.get_num_queued_tokens = count_tokens_with_beam
+
+
 def note_admission_rejections(processor, engine_core_outputs) -> None:
     """Park the reason of every refused output in ``engine_core_outputs``."""
     from vllm_gr.v1.beam.batch_contracts import admission_rejection

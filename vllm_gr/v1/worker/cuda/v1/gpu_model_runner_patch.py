@@ -106,7 +106,8 @@ def make_patched_determine_batch_execution_and_padding_gpu(_orig_determine):
 
     @wraps(_orig_determine)
     def patched_determine(self, *args, **kwargs):
-        from vllm.v1.cudagraph_dispatcher import BatchDescriptor, CUDAGraphMode
+        from vllm.config import CUDAGraphMode
+        from vllm.forward_context import BatchDescriptor
 
         result = _orig_determine(self, *args, **kwargs)
 
@@ -240,7 +241,7 @@ def _capture_create_dummy_context(
         ``(context, session, beam_info, batch_descriptor)`` — all needed by
         ``_dummy_beam_forward`` and the capture orchestration loop.
     """
-    from vllm.v1.cudagraph_dispatcher import BatchDescriptor
+    from vllm.forward_context import BatchDescriptor
 
     from vllm_gr.v1.beam.session import BeamSearchSession
 
@@ -310,7 +311,7 @@ def _dummy_beam_forward(
             eager warmup forwards (NONE mode — primes Triton JIT + FA2 shapes).
     """
     from vllm.forward_context import set_forward_context
-    from vllm.v1.cudagraph_dispatcher import CUDAGraphMode
+    from vllm.config import CUDAGraphMode
 
     from vllm_gr.v1.beam import BEAM_DATA_VAR
 

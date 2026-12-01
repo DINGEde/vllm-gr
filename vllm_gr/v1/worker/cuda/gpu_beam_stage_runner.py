@@ -140,6 +140,9 @@ class AsyncGPUBeamOutput(AsyncModelRunnerOutput):  # type: ignore[misc]
         self._output: ModelRunnerOutput | None = None
         self._lock = Lock()
 
+    def get_kv_connector_output(self) -> None:
+        return None
+
     def get_output(self) -> ModelRunnerOutput:
         with self._lock:
             if self._output is not None:
@@ -174,7 +177,6 @@ class AsyncGPUBeamOutput(AsyncModelRunnerOutput):  # type: ignore[misc]
             return self._output
 
     def _conversion_failure(self, error: Exception) -> ModelRunnerOutput:
-        out = ModelRunnerOutput(req_ids=[], req_id_to_index={}, sampled_token_ids=[])
         results = {}
         for entry in self.execution.entries:
             m = entry.metadata
@@ -195,9 +197,8 @@ class AsyncGPUBeamOutput(AsyncModelRunnerOutput):  # type: ignore[misc]
                 terminal,
                 owner_generation=m.owner_generation,
             )
-        out.req_ids = [binding.native_request_id for binding in self.owner.bindings]
-        out.req_id_to_index = {request_id: i for i, request_id in enumerate(out.req_ids)}
-        out.sampled_token_ids = [[] for _ in out.req_ids]
+        req_ids = [binding.native_request_id for binding in self.owner.bindings]
+        out = ModelRunnerOutput(req_ids=req_ids, sampled_token_ids=[[] for _ in req_ids])
         setattr(out, GR_WORKER_RESULT_ATTR, results)
         return out
 
@@ -252,7 +253,6 @@ class AsyncGPUBeamOutput(AsyncModelRunnerOutput):  # type: ignore[misc]
         sampled = [([0] if produced else []) for _ in req_ids]
         out = ModelRunnerOutput(
             req_ids=req_ids,
-            req_id_to_index={r: i for i, r in enumerate(req_ids)},
             sampled_token_ids=sampled,
         )
         setattr(out, GR_WORKER_RESULT_ATTR, results)
@@ -1178,6 +1178,9 @@ class AsyncGRRetireOutput(AsyncModelRunnerOutput):  # type: ignore[misc]
         self._lock = Lock()
         self._output = None
 
+    def get_kv_connector_output(self) -> None:
+        return None
+
     def get_output(self) -> ModelRunnerOutput:
         with self._lock:
             if self._output is not None:
@@ -1192,7 +1195,7 @@ class AsyncGRRetireOutput(AsyncModelRunnerOutput):  # type: ignore[misc]
             if not owner.closed or owner.beam.workspace.execution_owner is owner:
                 raise RuntimeError("Asynchronous scheduling Worker release did not complete")
             m = self.metadata
-            out = ModelRunnerOutput(req_ids=[], req_id_to_index={}, sampled_token_ids=[])
+            out = ModelRunnerOutput(req_ids=[])
             setattr(
                 out,
                 GR_RETIRE_RESULT_ATTR,
