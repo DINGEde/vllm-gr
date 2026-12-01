@@ -5,11 +5,19 @@
 
 from vllm.exceptions import RetryableRequestError, VLLMValidationError
 
-from vllm_gr.v1.beam.batch_contracts import ADMISSION_REJECTED_CODE, BeamBatchFailure
+from vllm_gr.v1.beam.batch_contracts import (
+    ADMISSION_REJECTED_CODE,
+    PREFILL_BUDGET_EXCEEDED_CODE,
+    BeamBatchFailure,
+)
 
 
 class BeamSearchRequestError(ValueError):
     """A request that cannot be admitted as a GR batch session."""
+
+
+class BeamSearchPrefillBudgetError(VLLMValidationError):
+    """A batch rejected for its Prefill budget before any Worker dispatch."""
 
 
 class BeamSearchEngineError(RuntimeError):
@@ -31,6 +39,8 @@ def failure_exception(failure: BeamBatchFailure) -> Exception:
     """
     if failure.code == ADMISSION_REJECTED_CODE:
         return VLLMValidationError(failure.message)
+    if failure.code == PREFILL_BUDGET_EXCEEDED_CODE:
+        return BeamSearchPrefillBudgetError(failure.message)
     if failure.code == "engine_paused":
         return RetryableRequestError(failure.message)
     return BeamSearchEngineError(failure)

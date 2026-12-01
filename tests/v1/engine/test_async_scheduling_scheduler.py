@@ -30,10 +30,12 @@ from vllm.v1.structured_output import StructuredOutputManager
 
 from tests.helpers.beam_requests import make_batch_request
 from vllm_gr.v1.beam.batch_contracts import (
+    PREFILL_BUDGET_EXCEEDED_CODE,
     BeamBatchOutput,
     BeamBatchResult,
     BeamOutputSequence,
     BeamRequestOutput,
+    admission_rejected,
 )
 from vllm_gr.v1.beam.dispatch import (
     GR_RETIRE_OUTPUT_ATTR,
@@ -582,7 +584,7 @@ def test_duplicate_and_old_generation_do_not_consume_new_placeholders(scheduler)
     )
 
 
-@pytest.mark.parametrize("fault", ["missing", "generation", "dispatch"])
+@pytest.mark.parametrize("fault", ["missing", "generation", "dispatch", "prefill_budget"])
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_active_receipt_failure_requires_retirement_and_preserves_cancel(
     scheduler, fault, cancelled
@@ -595,6 +597,9 @@ def test_active_receipt_failure_requires_retirement_and_preserves_cancel(
     result = getattr(out, GR_WORKER_RESULT_ATTR)["A"]
     if fault == "missing":
         setattr(out, GR_WORKER_RESULT_ATTR, {})
+    elif fault == "prefill_budget":
+        terminal = admission_rejected("A", "prefill budget", code=PREFILL_BUDGET_EXCEEDED_CODE)
+        setattr(out, GR_WORKER_RESULT_ATTR, {"A": replace(result, terminal_result=terminal)})
     else:
         attr = "owner_generation" if fault == "generation" else "dispatch_id"
         setattr(

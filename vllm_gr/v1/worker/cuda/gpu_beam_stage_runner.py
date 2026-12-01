@@ -85,6 +85,7 @@ from vllm_gr.v1.worker.cuda.gr_inputs import (
     PreparedGRInputs,
     bind_device_inputs,
 )
+from vllm_gr.v1.worker.sliced_logits_patch import gr_vocab_slice
 
 METADATA_ABI = 1
 _UNCONSTRAINED_HEAD_LAYOUT_LOCK = Lock()
@@ -808,7 +809,10 @@ class GPUBeamStageRunner:
 
     def _decode_logits(self, hidden: torch.Tensor) -> torch.Tensor:
         logits = self._try_transposed_head_logits(hidden)
-        return logits if logits is not None else self.worker.model.compute_logits(hidden)
+        if logits is not None:
+            return logits
+        with gr_vocab_slice():
+            return self.worker.model.compute_logits(hidden)
 
     def _select_from_hidden_slices(
         self,

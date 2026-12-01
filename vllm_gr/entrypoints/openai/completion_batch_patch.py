@@ -32,6 +32,7 @@ from vllm.entrypoints.serve.utils.api_utils import get_max_tokens
 from vllm.renderers.inputs.preprocess import prompt_to_seq
 
 from vllm_gr.config import GRConfig
+from vllm_gr.entrypoints.beam_search.exceptions import BeamSearchPrefillBudgetError
 from vllm_gr.logger import init_logger
 from vllm_gr.platforms.beam_requests import decode_batch_capacity
 from vllm_gr.v1.beam.batch_contracts import SUPPORTED_BEAM_BATCH_SIZES
@@ -147,8 +148,8 @@ def _batch_decline_reason(
 ) -> str | None:
     """Why this rendered list cannot run as one session, or None if it can.
 
-    All conditions are checked before the first session is submitted, so a
-    list that cannot batch never runs partially.
+    The scheduler checks the uncached Prefill footprint before dispatching
+    a batch whose cold prompt lengths exceed the budget.
     """
     if len(set(budgets)) != 1:
         # One session runs one budget. Reducing every prompt to the smallest
@@ -352,7 +353,14 @@ async def create_completion_batch_dispatch(
         # route is deliberate here; the split planner is a separate change.
         return await _decline(self, request, raw_request, count, reason)
 
-    return await _create_completion_batched(self, request, raw_request, engine_inputs, budgets[0])
+    try:
+        return await _create_completion_batched(
+            self, request, raw_request, engine_inputs, budgets[0]
+        )
+    except BeamSearchPrefillBudgetError as error:
+        if count == 1:
+            raise
+        return await _decline(self, request, raw_request, count, str(error))
 
 
 def patch_completion_batch() -> None:

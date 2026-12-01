@@ -78,7 +78,7 @@ def _scheduler() -> SimpleNamespace:
     )
     return SimpleNamespace(
         cache_config=SimpleNamespace(block_size=16),
-        scheduler_config=SimpleNamespace(async_scheduling=True),
+        scheduler_config=SimpleNamespace(async_scheduling=True, max_num_batched_tokens=4096),
         requests={"session-0": native_request},
     )
 
@@ -454,7 +454,9 @@ def test_unexpected_native_termination_drains_before_delivering_failure() -> Non
         def __init__(self) -> None:
             native_request = _scheduler().requests["session-0"]
             native_request.client_index = 0
-            self.scheduler_config = SimpleNamespace(async_scheduling=True)
+            self.scheduler_config = SimpleNamespace(
+                async_scheduling=True, max_num_batched_tokens=4096
+            )
             self.requests = {"session-0": native_request}
             self._gr_v1_sessions: dict[str, Any] = {}
 

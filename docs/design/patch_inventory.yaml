@@ -94,13 +94,14 @@ patches:
   - vllm_gr.patch._validate_engine_session_hooks
   - tests/v1/beam/test_beam_request_unit.py
   - tests/v1/engine/test_gr_admission_queue.py
+  - tests/v1/engine/test_inproc_engine_client.py::test_async_beam_queue_admission_counts_all_members
   - tests/entrypoints/beam_search/test_beam_search_online_entry.py
   - tests/v1/engine/test_beam_admission_rejection_reporting.py
   - tests/e2e/test_engine_entrypoint_startup.py
   process_roles:
   - main
   - api_server
-  target: EngineCore clients and AsyncLLM
+  target: EngineCore clients, AsyncLLM, and OutputProcessor queue counts, finish, and abort methods
   risk: critical
   contract: null
   removal_condition: vLLM exposes stable grouped request, control-message, and routing hooks
@@ -184,10 +185,11 @@ patches:
   owner: vllm_gr/v1/worker/sliced_logits_patch.py
   shared_helpers: vllm_gr/ops/sliced_logits.py, vllm_gr/v1/worker/lm_head_cache.py
   installer: vllm_gr.v1.worker.sliced_logits_patch.apply_sliced_logits_patch
-  activation: projection uses the token window on the model's LogitsProcessor; cache reload hooks install after
-    model load by ParallelLMHead type, independent of module names
+  activation: CUDA Beam projection uses the token window on the model's LogitsProcessor during Prefill and Decode.
+    Cache reload hooks install after model load by ParallelLMHead type, independent of module names.
   validator_or_test:
   - tests/ops/test_sliced_logits.py
+  - tests/e2e/test_modelrunner_v2_stage_parity_st.py::test_constrained_cuda_generate_matches_native_vocab
   - tests/platforms/test_import_isolation.py::test_cuda_plugin_initialization_does_not_import_ascend
   - tests/sidecar/test_worker_update.py::test_sliced_cache_survives_native_layerwise_reload
   - tests/patch/test_patch_initialization.py::test_optional_patch_count_tracks_actual_installation

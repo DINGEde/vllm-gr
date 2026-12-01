@@ -255,7 +255,7 @@ def test_capacity_boundary_capture_replays_real_prefill_attention() -> None:
         (size, 4) for size in plan.buckets
     }
     inputs = InputBuffers(4, 8192, device)
-    blocks = BlockTables([16], 4, 8192, [128], device, [16])
+    blocks = BlockTables([16], 4, 8192, [128], device)
     # Use the minimal builder harness, with the real capture metadata logic
     # and GPU attention implementation; neither is mocked here.
     builder = _make_builder(block_size=16)

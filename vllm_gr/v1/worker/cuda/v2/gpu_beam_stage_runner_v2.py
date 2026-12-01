@@ -44,6 +44,7 @@ from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import (
 )
 from vllm_gr.v1.worker.cuda.gpu_stage_hooks import CudaStageHooks
 from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import get_v2_runtime
+from vllm_gr.v1.worker.sliced_logits_patch import gr_vocab_slice
 
 logger = init_logger(__name__)
 
@@ -74,10 +75,11 @@ class CudaStageHooksV2(CudaStageHooks):
                 max_batch=beam.workspace.max_batch,
             )
             runtime.inputs = inputs
+        # Extensible KV can reduce the logical length after graph capture.
         if (
             inputs.width != beam.state.beam_width
             or inputs.max_batch != beam.workspace.max_batch
-            or inputs.max_model_len != worker.model_config.max_model_len
+            or inputs.max_model_len < worker.model_config.max_model_len
             or inputs.block_size != block_size
         ):
             raise RuntimeError("GR fixed input capacity changed during the worker lifetime")
@@ -264,7 +266,8 @@ class CudaStageHooksV2(CudaStageHooks):
             indices = indices[order]
         # Restore only the sampled rows. Native request/KV order remains intact.
         sample_hidden = state.hidden_states[indices]
-        logits = worker.model.compute_logits(sample_hidden)
+        with gr_vocab_slice():
+            logits = worker.model.compute_logits(sample_hidden)
         # GR bypasses native sample_tokens/postprocess, which normally advances
         # this GPU counter. update_requests only updates its CPU mirror; without
         # the device update a continuation gathers the previous chunk again.
@@ -277,9 +280,6 @@ class CudaStageHooksV2(CudaStageHooks):
     def finish_native_output(self) -> None:
         """Finish output submission without repeating native Prefill updates."""
         self.worker.execute_model_state = None
-        # Preserve the existing GR reset even if native V2 did not create this
-        # V1-style field. This does not invoke a connector or clear GR buffers.
-        self.worker.kv_connector_output = None
 
     def prefill_stage_fence(self) -> None:
         # V2 prepares a fresh InputBatch per execute_model call; there are no

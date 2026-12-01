@@ -31,6 +31,7 @@ from tests.v1.engine.test_async_scheduling_scheduler import (
 )
 from vllm_gr.v1.beam.batch_contracts import (
     ADMISSION_REJECTED_CODE,
+    PREFILL_BUDGET_EXCEEDED_CODE,
     BeamBatchOutput,
     BeamBatchResult,
     BeamOutputSequence,
@@ -200,6 +201,36 @@ def test_batch_rejects_watermark_shortage_in_empty_pool(core):
 
 
 @pytest.mark.l1
+@pytest.mark.parametrize("scheduler", [False, True], indirect=True)
+def test_batch_rejects_cold_prefill_over_native_input_budget(core, scheduler):
+    scheduler.max_num_scheduled_tokens = 96
+    scheduler.scheduler_config.max_num_batched_tokens = 64
+    request = make_multi_batch_request()
+    for index, item in enumerate(request.items):
+        item.request.prompt_token_ids = np.full(40, index, dtype=np.int64)
+    free_blocks = scheduler.kv_cache_manager.block_pool.get_num_free_blocks()
+    core._handle_submit_gr_session(request)
+    core._process_input_queue()
+
+    if scheduler.kv_cache_manager.enable_caching:
+        session = scheduler._gr_v1_sessions[request.batch_id]
+        scheduled = scheduler.schedule()
+        assert not scheduled.num_scheduled_tokens
+        assert not session.worker_resources_allocated and session.issued_stages == 0
+        result = scheduler.update_from_output(scheduled, ModelRunnerOutput(req_ids=[]))
+        (output,) = result[0].outputs
+        failure = output.kv_transfer_params["gr_batch_result"].failure
+        assert failure.code == PREFILL_BUDGET_EXCEEDED_CODE
+        assert "80 tokens with a scheduling budget of 64" in failure.message
+    else:
+        assert_one_error(core, request.batch_id, client=0)
+
+    assert not scheduler.requests and not scheduler.running
+    assert not getattr(scheduler, "_gr_owner", None)
+    assert scheduler.kv_cache_manager.block_pool.get_num_free_blocks() == free_blocks
+
+
+@pytest.mark.l1
 @pytest.mark.parametrize("scheduler", [True], indirect=True)
 @pytest.mark.parametrize("evict", [False, True])
 def test_warm_batch_rechecks_prefill_budget_before_first_stage(core, evict):
@@ -229,7 +260,7 @@ def test_warm_batch_rechecks_prefill_budget_before_first_stage(core, evict):
     assert scheduler._gr_owner is None
     (output,) = result[0].outputs
     assert output.request_id == request.batch_id
-    assert output.kv_transfer_params["gr_batch_result"].failure.code == ADMISSION_REJECTED_CODE
+    assert output.kv_transfer_params["gr_batch_result"].failure.code == PREFILL_BUDGET_EXCEEDED_CODE
 
 
 @pytest.mark.parametrize("count", [1, 2])

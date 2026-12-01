@@ -323,6 +323,54 @@ def test_a_batch_renders_and_submits_once_at_capacity(
     )
 
 
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("outcome", ["cold", "warm", "worker_failed"])  # type: ignore[misc]
+def test_prefix_cache_prefill_budget_fallback_preserves_prompt_order_and_selectors(
+    make_serving: Callable[..., _BatchSelf],
+    make_request: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    from vllm_gr.entrypoints.beam_search.exceptions import BeamSearchEngineError, failure_exception
+    from vllm_gr.entrypoints.openai.beam_search_patch import _COMPLETION_TRIE_IDS
+    from vllm_gr.v1.beam.batch_contracts import PREFILL_BUDGET_EXCEEDED_CODE, BeamBatchFailure
+
+    serving = make_serving(
+        engine_inputs=[0, 1], prompt_lengths={0: 80, 1: 80}, max_num_batched_tokens=128
+    )
+    config = serving.engine_client.vllm_config
+    config.cache_config = SimpleNamespace(enable_prefix_caching=True)
+    config.scheduler_config.max_num_scheduled_tokens = 128
+    request = make_request(prompt=["first", "next"], vllm_xargs={"trie_ids": [2, 1]})
+
+    async def beam_search(**kwargs: Any) -> Any:
+        serving.beam_calls.append(kwargs)
+        if outcome != "warm":
+            code = PREFILL_BUDGET_EXCEEDED_CODE if outcome == "cold" else "worker_failed"
+            raise failure_exception(BeamBatchFailure(code, "Worker result for test", None))
+        for _ in kwargs["prompt"]:
+            yield SimpleNamespace(prompt=None)
+
+    delegated: list[tuple[str, int]] = []
+
+    async def original(_serving: Any, request: Any, _raw_request: Any) -> str:
+        selectors = _COMPLETION_TRIE_IDS.get()
+        assert selectors is not None
+        delegated.extend(zip(request.prompt, selectors, strict=True))
+        return "per-prompt response"
+
+    monkeypatch.setattr(serving, "beam_search", beam_search)
+    monkeypatch.setattr(patch_module, "_original_create_completion", original)
+    if outcome == "worker_failed":
+        with pytest.raises(BeamSearchEngineError):
+            asyncio.run(create_completion_batch_dispatch(serving, request))
+    else:
+        response = asyncio.run(create_completion_batch_dispatch(serving, request))
+        assert response == ("per-prompt response" if outcome == "cold" else "response-for-2")
+    assert [call["trie_ids"] for call in serving.beam_calls] == [[2, 1]]
+    assert delegated == ([("first", 2), ("next", 1)] if outcome == "cold" else [])
+
+
 @pytest.mark.parametrize(
     "sizes",
     [None, [1, 3, 7], [4], [1, 2], [1, 2, 8]],

@@ -2,6 +2,9 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 """Runtime installer for sliced-vocabulary logits projection."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 
 import torch
@@ -14,6 +17,17 @@ from vllm_gr.ops.sliced_logits import (
 logger = init_logger(__name__)
 
 _SLICED_LOGITS_PATCHED = False
+_GR_VOCAB_SLICE_ACTIVE = ContextVar("gr_vocab_slice_active", default=False)
+
+
+@contextmanager
+def gr_vocab_slice() -> Iterator[None]:
+    """Apply a configured CUDA vocabulary window during GR projection only."""
+    token = _GR_VOCAB_SLICE_ACTIVE.set(True)
+    try:
+        yield
+    finally:
+        _GR_VOCAB_SLICE_ACTIVE.reset(token)
 
 
 def _make_clamped_v2_topk(original):
@@ -46,7 +60,7 @@ def apply_sliced_logits_patch() -> bool:
 
         def patched_get_logits(self, hidden_states, lm_head, embedding_bias, skip_gather=False):
             window = getattr(self, "_gr_vocab_slice", None)
-            if window is None:
+            if not _GR_VOCAB_SLICE_ACTIVE.get() or window is None:
                 return original_get_logits(
                     self, hidden_states, lm_head, embedding_bias, skip_gather
                 )

@@ -14,6 +14,8 @@ from vllm.v1.core.sched.interface import PauseState
 
 from vllm_gr.config.execution import validate_gr_execution_config
 from vllm_gr.v1.beam.batch_contracts import (
+    ADMISSION_REJECTED_CODE,
+    PREFILL_BUDGET_EXCEEDED_CODE,
     BeamBatchFailure,
     BeamBatchRequest,
     BeamBatchResult,
@@ -57,6 +59,10 @@ _DRAINING_STATUSES = frozenset(
 
 class _GRWorkerProtocolError(ValueError):
     """A malformed per-request Worker result; never escapes EngineCore."""
+
+
+class _PrefillBudgetExceeded(GRAdmissionError):
+    """The first Prefill could not fit in a single native step."""
 
 
 def _sessions(scheduler: Any) -> dict[str, GRSessionState]:
@@ -137,6 +143,12 @@ class _AdmissionQueue:
         return getattr(self.queue, name)
 
 
+def _prefill_token_budget(scheduler: Any) -> int:
+    input_budget = scheduler.scheduler_config.max_num_batched_tokens
+    scheduled_budget = getattr(scheduler, "max_num_scheduled_tokens", None)
+    return input_budget if scheduled_budget is None else min(input_budget, scheduled_budget)
+
+
 def _first_prefill_cache_pins(
     scheduler: Any, owner: GRSessionState
 ) -> tuple[KVCacheBlock, ...] | None:
@@ -163,9 +175,10 @@ def _first_prefill_cache_pins(
         new_blocks += cdiv(extent, block_size) - hit_tokens // block_size
         prefill_tokens += request.num_prompt_tokens - hit_tokens
 
-    if prefill_tokens > scheduler.max_num_scheduled_tokens:
-        raise GRAdmissionError(
-            "Beam batch Prefill exceeds the effective native scheduling token budget"
+    budget = _prefill_token_budget(scheduler)
+    if prefill_tokens > budget:
+        raise _PrefillBudgetExceeded(
+            f"Beam batch Prefill needs {prefill_tokens} tokens with a scheduling budget of {budget}"
         )
     watermark = manager.watermark_blocks if len(owner.request_ids) > 1 or scheduler.running else 0
     if new_blocks + len(pin_blocks) + watermark > pool.num_gpu_blocks - 1:
@@ -199,7 +212,14 @@ def gr_admission(scheduler: Any):
         try:
             planned_pins = _first_prefill_cache_pins(scheduler, owner)
         except GRAdmissionError as error:
-            _begin_terminal_drain(owner, admission_rejected(owner.session_id, str(error)))
+            failure_code = (
+                PREFILL_BUDGET_EXCEEDED_CODE
+                if isinstance(error, _PrefillBudgetExceeded)
+                else ADMISSION_REJECTED_CODE
+            )
+            _begin_terminal_drain(
+                owner, admission_rejected(owner.session_id, str(error), code=failure_code)
+            )
             issue = False
         else:
             issue = planned_pins is not None
@@ -399,13 +419,7 @@ def _prepare_gr_session(scheduler: Any, request: BeamBatchRequest) -> GRSessionS
     total_prompt_tokens = sum(
         len(engine_request.prompt_token_ids) for engine_request in engine_requests
     )
-    scheduling_token_budget = getattr(scheduler, "max_num_scheduled_tokens", None)
-    if scheduling_token_budget is None:
-        scheduling_token_budget = getattr(
-            scheduler_config, "max_num_batched_tokens", total_prompt_tokens
-        )
-    assert scheduling_token_budget is not None
-    if total_prompt_tokens > scheduling_token_budget and not getattr(
+    if total_prompt_tokens > _prefill_token_budget(scheduler) and not getattr(
         manager, "enable_caching", False
     ):
         raise GRAdmissionError(
@@ -661,6 +675,11 @@ def _read_worker_payload(
             raise _GRWorkerProtocolError("Worker returned an invalid BeamBatchResult")
         if terminal_result.batch_id != session.session_id:
             raise _GRWorkerProtocolError("Worker returned a terminal result for another session")
+        if (
+            terminal_result.failure is not None
+            and terminal_result.failure.code == PREFILL_BUDGET_EXCEEDED_CODE
+        ):
+            raise _GRWorkerProtocolError("Worker returned a pre-dispatch Prefill budget rejection")
 
     produced = worker_result.produced_token_count
     worker_finished = worker_result.finished

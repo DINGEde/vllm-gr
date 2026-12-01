@@ -239,7 +239,7 @@ def test_a_rejected_async_submission_leaves_no_frontend_state() -> None:
 
 
 def test_async_beam_queue_admission_counts_all_members(monkeypatch: pytest.MonkeyPatch) -> None:
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, Mock
 
     from vllm.exceptions import MaxQueuedTokensError, QueueOverflowError
     from vllm.v1.engine.async_llm import AsyncLLM
@@ -249,10 +249,16 @@ def test_async_beam_queue_admission_counts_all_members(monkeypatch: pytest.Monke
     from vllm_gr.v1.engine.beam_session_client import submit_gr_session_async
     from vllm_gr.v1.engine.output_processor import install_beam_queue_accounting
 
-    for method in ("get_num_unfinished_requests", "get_num_queued_tokens"):
+    for method in (
+        "get_num_unfinished_requests",
+        "get_num_queued_tokens",
+        "_finish_request",
+        "abort_requests",
+    ):
         monkeypatch.setattr(OutputProcessor, method, getattr(OutputProcessor, method))
     install_beam_queue_accounting()
-    processor = OutputProcessor(None, log_stats=False)
+    stats = Mock()
+    processor = OutputProcessor(None, log_stats=False, admission_stats=stats)
     scheduler = SimpleNamespace(max_num_queued_reqs=3, max_num_queued_tokens=9)
     send = AsyncMock()
     engine = SimpleNamespace(
@@ -277,16 +283,43 @@ def test_async_beam_queue_admission_counts_all_members(monkeypatch: pytest.Monke
         await submit_gr_session_async(engine, batch)
         assert processor.get_num_unfinished_requests() == 2
         assert processor.get_num_queued_tokens() == 5
+
+        class NoScan(dict):
+            def values(self):
+                raise AssertionError("unfinished request count scanned native states")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(processor, "request_states", NoScan(processor.request_states))
+            assert processor.get_num_unfinished_requests() == 2
         with pytest.raises(QueueOverflowError):
             await submit_gr_session_async(engine, batch)
         scheduler.max_num_queued_reqs = 4
         with pytest.raises(MaxQueuedTokensError):
             await submit_gr_session_async(engine, batch)
         send.assert_awaited_once_with(batch)
-        processor.abort_requests([leader.request_id], internal=True)
+        stats.set_num_requests.reset_mock()
+        processor.abort_requests([leader.external_req_id], internal=False)
+        stats.set_num_requests.assert_called_once_with(0)
         assert processor.get_num_unfinished_requests() == processor.get_num_queued_tokens() == 0
+        with monkeypatch.context() as patch:
+            patch.setattr(processor, "request_states", NoScan(ordinary=object()))
+            assert processor.get_num_unfinished_requests() == 1
         await submit_gr_session_async(engine, batch)
         assert send.await_count == 2
+        state = processor.request_states[leader.request_id]
+        state.is_prefilling = False
+        assert processor.get_num_queued_tokens() == 0
+        assert processor.get_num_unfinished_requests() == 2
+        processor._finish_request(state)
+        assert processor.get_num_unfinished_requests() == 0
+        assert processor._gr_beam_queue_usage == {}
+
+        send.side_effect = EngineDeadError()
+        with pytest.raises(EngineDeadError):
+            await submit_gr_session_async(engine, batch)
+        assert processor.get_num_unfinished_requests() == 0
+        assert processor.get_num_queued_tokens() == 0
+        assert processor._gr_beam_queue_usage == {}
 
     asyncio.run(run())
 

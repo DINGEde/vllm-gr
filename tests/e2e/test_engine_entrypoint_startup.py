@@ -16,6 +16,7 @@ import pytest
 
 ROWS = [[7, 8, 9], [10, 11, 12], [13, 14, 15], [16, 17, 18]]
 KV_CACHE_BYTES = 64 * 1024**2
+HTTP_QUEUE_TOKENS = 96
 TRIE_ADMISSION_ERROR = "trie_id is outside the loaded constraint table"
 RESULT_WIDTH_ERROR = "result_width must be an integer in [1, 1]"
 
@@ -102,7 +103,7 @@ def _offline(model: str, config: str, block_size: str) -> None:
         print("BEAM: verified B=1 and B=4", flush=True)
 
 
-def _http(address: str, model: Path) -> None:
+def _http(address: str, model: Path, log: Path) -> None:
     import requests
 
     base_url = f"http://{address}"
@@ -116,7 +117,6 @@ def _http(address: str, model: Path) -> None:
     )
     body = dict(
         model=str(model),
-        request_id="trie-admission",
         prompt=ROWS,
         use_beam_search=True,
         n=4,
@@ -131,8 +131,9 @@ def _http(address: str, model: Path) -> None:
         *,
         result_width: int | None = None,
         rows: list[list[int]] = ROWS,
+        request_id: str = "trie-admission",
     ) -> requests.Response:
-        payload = {**body, "max_tokens": steps, "prompt": rows}
+        payload = {**body, "max_tokens": steps, "prompt": rows, "request_id": request_id}
         xargs: dict[str, object] = {}
         if trie_ids is not None:
             xargs["trie_ids"] = trie_ids
@@ -162,7 +163,7 @@ def _http(address: str, model: Path) -> None:
             assert resumed.status_code == 200, resumed.text
         assert submit(3, rows=ROWS[:2]).status_code == 200
 
-    too_many_tokens = submit(3, rows=[*ROWS[:3], [*ROWS[3], 19]])
+    too_many_tokens = submit(3, rows=[[7] * 24, [8] * 24, [9] * 24, [10] * 25])
     assert too_many_tokens.status_code == 503, too_many_tokens.text
 
     invalid = submit(4)
@@ -188,6 +189,23 @@ def _http(address: str, model: Path) -> None:
     assert [item["prompt_token_ids"] for item in result[::4]] == ROWS
     assert all(len(item["token_ids"]) == 3 for item in result)
     assert choices() == result
+
+    # Each cold prompt fits individually. Together they exceed the 64-token
+    # Prefill budget until the per-prompt fallback warms the prefix cache.
+    long_rows = [[20] * 39 + [21], [22] * 39 + [23]]
+    for request_id in ("cold-prefill-budget", "warm-prefill-budget"):
+        response = submit(3, [0, 0], rows=long_rows, request_id=request_id)
+        assert response.status_code == 200, response.text
+        items = response.json()["choices"]
+        assert len(items) == len(long_rows) * 4
+        assert [item["prompt_token_ids"] for item in items[::4]] == long_rows
+    server_log = log.read_text()
+    assert "Beam batch declined request_id=cold-prefill-budget prompts=2" in server_log
+    assert any(
+        "Beam batch session" in line and "warm-prefill-budget" in line and "prompts=2" in line
+        for line in server_log.splitlines()
+    )
+    assert "Beam batch declined request_id=warm-prefill-budget" not in server_log
 
 
 def _grpc(address: str) -> None:
@@ -264,7 +282,7 @@ def _grpc(address: str) -> None:
 @pytest.mark.timeout(420)
 @pytest.mark.parametrize(
     ("entrypoint", "block_size"),
-    [("offline", 16), ("offline", 64), ("http", 64), ("grpc", 64)],
+    [("offline", 16), ("offline", 64), ("http", 16), ("grpc", 64)],
 )
 def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: int) -> None:
     import torch
@@ -310,17 +328,17 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: 
             str(port),
             "--async-scheduling",
             "--no-enable-chunked-prefill",
-            "--no-enable-prefix-caching",
+            "--enable-prefix-caching" if entrypoint == "http" else "--no-enable-prefix-caching",
             "--max-model-len",
             "64",
             "--max-num-batched-tokens",
-            "128",
+            "64" if entrypoint == "http" else "128",
             "--max-num-seqs",
             "16",
             "--max-num-queued-reqs",
             str(len(ROWS)),
             "--max-num-queued-tokens",
-            str(sum(map(len, ROWS))),
+            str(HTTP_QUEUE_TOKENS if entrypoint == "http" else sum(map(len, ROWS))),
             "--kv-cache-memory-bytes",
             str(KV_CACHE_BYTES),
             "--block-size",
@@ -331,6 +349,7 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: 
             cmd.append("--grpc")
         else:
             env["VLLM_SERVER_DEV_MODE"] = "1"
+            env["VLLM_LOGGING_LEVEL"] = "INFO"
 
     log = tmp_path / "engine.log"
     with log.open("w") as stream:
@@ -357,7 +376,7 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: 
             else:
                 pytest.fail(f"Server startup timed out: {log.read_text()[-8000:]}")
             if entrypoint == "http":
-                _http(address, model)
+                _http(address, model, log)
             else:
                 _grpc(address)
         finally:

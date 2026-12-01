@@ -70,6 +70,10 @@ Owner: `vllm_gr/v1/engine/core_client.py, core_client_patch.py, beam_session_cli
 
 Installer: `vllm_gr.patch.install_engine_session_hooks`
 
+When frontend queue limits are enabled, `OutputProcessor` counts extra Beam
+members alongside native requests. The finish and abort hooks release their
+queue usage before native admission statistics are published.
+
 Risk: `critical`; process roles: `main`, `api_server`
 
 ### GR-PATCH-008 — EngineCoreRequestType Extension
@@ -124,6 +128,10 @@ Scope: `core`; backend ID: `null`
 Owner: `vllm_gr/v1/worker/sliced_logits_patch.py`
 
 Installer: `vllm_gr.v1.worker.sliced_logits_patch.apply_sliced_logits_patch`
+
+CUDA Beam Prefill and Decode enter the vocabulary window scope for their
+logits projection. Ordinary generation calls the native full-vocabulary
+projection and sampler.
 
 Risk: `medium`; process roles: `worker`
 
