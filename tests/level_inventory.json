@@ -2550,7 +2550,6 @@
     "tests/v1/worker/test_npu_model_runner_patch.py::test_npu_verify_and_record_appends_to_existing_keys": "l1",
     "tests/v1/worker/test_npu_model_runner_patch.py::test_npu_verify_and_record_records_on_match": "l1",
     "tests/v1/worker/test_npu_model_runner_patch.py::test_npu_verify_and_record_rejects_unowned_or_missing_graph": "l1",
-    "tests/v1/worker/test_npu_model_runner_patch.py::test_shared_stage_dispatch_requires_binding": "l1",
     "tests/v1/worker/test_npu_prefill_bsnd.py::BSNDContracts::test_selection_uses_smallest_ready_graph": "l1",
     "tests/v1/worker/test_npu_prefill_bsnd.py::BSNDContracts::test_specs_disabled_sorted_and_validated": "l1",
     "tests/v1/worker/test_npu_prefill_bsnd.py::BSNDContracts::test_total_tokens_are_not_per_request_capacity": "l1",

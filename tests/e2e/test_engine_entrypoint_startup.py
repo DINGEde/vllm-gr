@@ -279,6 +279,7 @@ def _grpc(address: str) -> None:
 
 @pytest.mark.slow
 @pytest.mark.model_test
+@pytest.mark.cuda_ready
 @pytest.mark.timeout(420)
 @pytest.mark.parametrize(
     ("entrypoint", "block_size"),

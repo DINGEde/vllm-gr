@@ -483,7 +483,6 @@ def test_patched_determine_active_lora_downgrades_full() -> None:
     only for the no-LoRA descriptor, and the FULL rewrite would drop
     has_lora/num_active_loras (silently routing to the LoRA-free graph)."""
     from vllm.config import CUDAGraphMode
-    from vllm.forward_context import BatchDescriptor
 
     session = SimpleNamespace(is_active=True)
     beam_info: dict[str, Any] = {
@@ -491,7 +490,9 @@ def test_patched_determine_active_lora_downgrades_full() -> None:
         "req_ids": ["beam-1"],
         "beam_session": session,
     }
-    native = (CUDAGraphMode.FULL, BatchDescriptor(num_tokens=4, uniform=True, has_lora=True))
+    # This wrapper accepts the V1 descriptor used before vLLM removed has_lora.
+    descriptor = SimpleNamespace(num_tokens=4, uniform=True, has_lora=True, num_active_loras=1)
+    native = (CUDAGraphMode.FULL, descriptor)
     runner = SimpleNamespace(
         _current_beam_info=beam_info,
         _beam_graph_keys={4},
