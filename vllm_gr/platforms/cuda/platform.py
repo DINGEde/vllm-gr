@@ -7,6 +7,8 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING, cast
 
+import torch
+from vllm.config.compilation import CompilationMode
 from vllm.logger import init_logger
 from vllm.platforms.cuda import CudaPlatform, CudaPlatformBase
 
@@ -34,20 +36,33 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
         return "vllm_gr.v1.worker.cuda.worker.CudaGRWorker"
 
     def check_and_update_gr_config(self, config: VllmConfig) -> None:
-        from vllm_gr.config import GRAttentionBackend, GRConfig
+        from vllm_gr.config import ConstraintMode, GRAttentionBackend, GRConfig
 
         gr = GRConfig.from_vllm_config(config)
         if gr.npu_decode_execution == "xllm":
             raise ValueError("CUDA does not support npu_decode_execution='xllm'")
         if gr.beam_sid_stage_vocab:
             raise ValueError("beam.sid_stage_vocab requires NPU ModelRunner V1")
+        compilation = config.compilation_config
+        if (
+            gr.beam_max_width is not None
+            and gr.attention_backend is GRAttentionBackend.CUSTOM
+            and gr.constraint_config.mode is ConstraintMode.TABLE
+            and config.model_config.dtype == torch.bfloat16
+            and config.model_config.hf_text_config.model_type == "qwen3"
+            and compilation.mode is CompilationMode.VLLM_COMPILE
+            and compilation.backend == "inductor"
+        ):
+            # The persistent reduction changes BF16 Q/K norm and RoPE numerics
+            # on vLLM 0.34.0. Keep the regular reduction for ranking constrained beams.
+            compilation.inductor_compile_config.setdefault("triton.persistent_reductions", False)
         if (
             gr.beam_max_width is not None
             and gr.attention_backend is GRAttentionBackend.CUSTOM
             and gr.deployment.prefill_graph_enabled
             and any(size > 1 for size in gr.deployment.beam_batch_sizes)
             and not config.model_config.enforce_eager
-            and config.compilation_config.cudagraph_mode.has_full_cudagraphs()
+            and compilation.cudagraph_mode.has_full_cudagraphs()
             and config.cache_config.enable_extensible_kv_cache
         ):
             # vLLM 0.34.0 can fail when a multi-request GR Prefill graph

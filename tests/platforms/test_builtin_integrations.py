@@ -9,10 +9,12 @@ from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import pytest
-from vllm.config.compilation import CUDAGraphMode
+import torch
+from vllm.config.compilation import CompilationMode, CUDAGraphMode
 
 from tests.helpers.ascend_platform import AscendGRPlatform
 from tests.helpers.cuda_platform import CudaGRPlatform
+from tests.helpers.gr_config import table_constraint
 from vllm_gr.config import GRAttentionBackend, GRConfig
 from vllm_gr.config.models import DeploymentOptions
 
@@ -124,6 +126,49 @@ def test_cuda_prefill_cache_allocation(
     cuda.check_and_update_gr_config(config)
 
     assert config.cache_config.enable_extensible_kv_cache is extensible
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("model_type", "dtype", "table", "override", "expected"),
+    [
+        ("qwen3", torch.bfloat16, True, None, False),
+        ("qwen3", torch.bfloat16, True, True, True),
+        ("qwen3", torch.bfloat16, False, None, None),
+        ("qwen3", torch.float16, True, None, None),
+        ("llama", torch.bfloat16, True, None, None),
+    ],
+)
+def test_cuda_qwen3_table_beam_reduction_default(
+    model_type: str, dtype: torch.dtype, table: bool, override: bool | None, expected: bool | None
+) -> None:
+    key = "triton.persistent_reductions"
+    options = {"combo_kernels": True}
+    if override is not None:
+        options[key] = override
+    config = SimpleNamespace(
+        additional_config={},
+        cache_config=SimpleNamespace(enable_extensible_kv_cache=False),
+        compilation_config=SimpleNamespace(
+            mode=CompilationMode.VLLM_COMPILE,
+            cudagraph_mode=CUDAGraphMode.FULL,
+            backend="inductor",
+            inductor_compile_config=options,
+        ),
+        model_config=SimpleNamespace(
+            dtype=dtype, hf_text_config=SimpleNamespace(model_type=model_type), enforce_eager=False
+        ),
+    )
+    GRConfig(
+        beam_max_width=128,
+        attention_backend=GRAttentionBackend.CUSTOM,
+        constraint=table_constraint() if table else None,
+    ).write_to_vllm_config(config)
+
+    cuda.check_and_update_gr_config(config)
+
+    assert options.get(key) is expected
+    assert options["combo_kernels"] is True
 
 
 def test_npu_runtime_patches_preserve_order_and_sum_counts(monkeypatch: pytest.MonkeyPatch) -> None:
