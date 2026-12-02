@@ -479,10 +479,6 @@
           "when": {
             "all": [
               {
-                "eq": "v1",
-                "ref": "params.runner"
-              },
-              {
                 "eq": true,
                 "ref": "params.eager"
               },

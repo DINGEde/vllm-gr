@@ -51,6 +51,7 @@ def test_sample_tokens_v2_stage_bypass() -> None:
     assert wrapped(runner, None) is sampled
 
 
+@pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize("value", [None, "0", "true"])  # type: ignore[misc]
 def test_cuda_runner_default_ignores_retired_environment(
     monkeypatch: pytest.MonkeyPatch, value: str | None

@@ -240,6 +240,7 @@ class TestBeamAttentionVllmApiContract(unittest.TestCase):
             "vllm_gr.v1.attention.backends.beam_attn.BeamAttentionBackend"
         )
 
+    @pytest.mark.l1
     def test_backend_accepts_native_kv_specs(self):
         import torch
         from vllm.v1.attention.backend import MultipleOf
