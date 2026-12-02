@@ -16,7 +16,7 @@ import pytest
 
 ROWS = [[7, 8, 9], [10, 11, 12], [13, 14, 15], [16, 17, 18]]
 KV_CACHE_BYTES = 64 * 1024**2
-HTTP_QUEUE_TOKENS = 96
+PREFIX_CACHE_QUEUE_TOKENS = 96
 TRIE_ADMISSION_ERROR = "trie_id is outside the loaded constraint table"
 RESULT_WIDTH_ERROR = "result_width must be an integer in [1, 1]"
 
@@ -208,7 +208,7 @@ def _http(address: str, model: Path, log: Path) -> None:
     assert "Beam batch declined request_id=warm-prefill-budget" not in server_log
 
 
-def _grpc(address: str) -> None:
+def _grpc(address: str, *, prefill_budget_case: bool) -> None:
     import grpc
 
     from examples.online_serving.grpc.client import generate
@@ -218,24 +218,48 @@ def _grpc(address: str) -> None:
     with grpc.insecure_channel(address) as channel:
         grpc.channel_ready_future(channel).result(timeout=30)
         stub = rpc.VllmEngineStub(channel)
-        with pytest.raises(grpc.RpcError) as exc:
-            generate(stub, ROWS, max_new_tokens=4)
-        assert exc.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+        batch_id = "prefill-budget" if prefill_budget_case else "trie-admission"
+        rows = [[20] * 40, [22] * 40] if prefill_budget_case else ROWS
         batch = pb.BatchGenerateRequest(
-            batch_id="trie-admission",
+            batch_id=batch_id,
             requests=[
                 pb.GenerateRequest(
-                    request_id=f"trie-admission-{index}",
-                    trie_id=int(index == 1),
+                    request_id=f"{batch_id}-{index}",
+                    trie_id=int(not prefill_budget_case and index == 1),
                     tokenized=pb.TokenizedInput(input_ids=row),
                     sampling_params=pb.SamplingParams(
                         max_tokens=3, temperature=0.0, ignore_eos=True, n=4
                     ),
                     beam_search=pb.BeamSearchOptions(beam_width=4),
                 )
-                for index, row in enumerate(ROWS)
+                for index, row in enumerate(rows)
             ],
         )
+        if prefill_budget_case:
+            # Prefix caching admits the batch to the native scheduler, while
+            # the 96-token frontend quota lets all its 80 tokens reach Core.
+            with pytest.raises(grpc.RpcError) as rejected:
+                stub.GenerateBatch(batch, timeout=90)
+            assert rejected.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+            assert "Beam batch Prefill needs 80 tokens with a scheduling budget of 64" in (
+                rejected.value.details()
+            )
+            # Reuse external IDs to exercise failed-session registration cleanup.
+            for member in batch.requests:
+                del member.tokenized.input_ids[3:]
+            recovered = stub.GenerateBatch(batch, timeout=90)
+            assert recovered.batch_id == batch.batch_id
+            assert [item.request_id for item in recovered.items] == [
+                member.request_id for member in batch.requests
+            ]
+            assert all(
+                list(item.beams.output_offsets) == [0, 3, 6, 9, 12] for item in recovered.items
+            )
+            return
+
+        with pytest.raises(grpc.RpcError) as exc:
+            generate(stub, ROWS, max_new_tokens=4)
+        assert exc.value.code() == grpc.StatusCode.INVALID_ARGUMENT
         with pytest.raises(grpc.RpcError) as rejected:
             stub.GenerateBatch(batch, timeout=90)
         assert rejected.value.code() == grpc.StatusCode.INVALID_ARGUMENT
@@ -283,7 +307,7 @@ def _grpc(address: str) -> None:
 @pytest.mark.timeout(420)
 @pytest.mark.parametrize(
     ("entrypoint", "block_size"),
-    [("offline", 16), ("offline", 64), ("http", 16), ("grpc", 64)],
+    [("offline", 16), ("offline", 64), ("http", 16), ("grpc", 64), ("grpc-prefill-budget", 64)],
 )
 def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: int) -> None:
     import torch
@@ -292,7 +316,10 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: 
 
     if not torch.cuda.is_available():
         pytest.skip("requires CUDA")
-    if entrypoint == "grpc":
+    prefill_budget_case = entrypoint == "grpc-prefill-budget"
+    grpc_entrypoint = entrypoint == "grpc" or prefill_budget_case
+    prefix_caching = entrypoint == "http" or prefill_budget_case
+    if grpc_entrypoint:
         pytest.importorskip("smg_grpc_servicer", reason="install vllm-gr[grpc]")
 
     model, config = prepare_model(tmp_path)
@@ -329,24 +356,24 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: 
             str(port),
             "--async-scheduling",
             "--no-enable-chunked-prefill",
-            "--enable-prefix-caching" if entrypoint == "http" else "--no-enable-prefix-caching",
+            "--enable-prefix-caching" if prefix_caching else "--no-enable-prefix-caching",
             "--max-model-len",
             "64",
             "--max-num-batched-tokens",
-            "64" if entrypoint == "http" else "128",
+            "64" if prefix_caching else "128",
             "--max-num-seqs",
             "16",
             "--max-num-queued-reqs",
             str(len(ROWS)),
             "--max-num-queued-tokens",
-            str(HTTP_QUEUE_TOKENS if entrypoint == "http" else sum(map(len, ROWS))),
+            str(PREFIX_CACHE_QUEUE_TOKENS if prefix_caching else sum(map(len, ROWS))),
             "--kv-cache-memory-bytes",
             str(KV_CACHE_BYTES),
             "--block-size",
             str(block_size),
             "--enforce-eager",
         ]
-        if entrypoint == "grpc":
+        if grpc_entrypoint:
             cmd.append("--grpc")
         else:
             env["VLLM_SERVER_DEV_MODE"] = "1"
@@ -379,7 +406,7 @@ def test_engine_entrypoint_startup(tmp_path: Path, entrypoint: str, block_size: 
             if entrypoint == "http":
                 _http(address, model, log)
             else:
-                _grpc(address)
+                _grpc(address, prefill_budget_case=prefill_budget_case)
         finally:
             if child.poll() is None:
                 child.terminate()

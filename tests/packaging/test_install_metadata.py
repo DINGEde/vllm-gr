@@ -22,7 +22,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from tests.helpers.paths import REPO_ROOT
-from tools.ci.resolve_runtime import check_versions, package_version
+from tools.ci.resolve_runtime import check_versions, literal, package_version
 
 COMMON_FILE = REPO_ROOT / "requirements" / "common.txt"
 #: Release tag created by the ``package_source`` fixture and reused in expectations.
@@ -123,6 +123,16 @@ def test_common_requirements_exclude_vllm_and_dev_tools() -> None:
         if line.strip() and not line.strip().startswith(("#", "-"))
     }
     assert names.isdisjoint({"vllm", "pytest", "ruff"})
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_source_tree_version_fallback_matches_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "vllm_gr._version", None)
+    with pytest.warns(RuntimeWarning, match="source-tree fallback version"):
+        version = runpy.run_path(str(REPO_ROOT / "vllm_gr" / "version.py"))
+
+    assert version["__version__"] == literal(REPO_ROOT / "setup.py", "VLLM_GR_BASE_VERSION")
+    assert version["__version_tuple__"] == Version(version["__version__"]).release
 
 
 @pytest.fixture  # type: ignore[misc]

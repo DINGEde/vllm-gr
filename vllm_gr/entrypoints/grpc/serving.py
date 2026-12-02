@@ -25,6 +25,7 @@ from vllm_gr.sampling_params import BeamSearchParams
 from vllm_gr.v1.beam.batch_contracts import (
     ADMISSION_REJECTED_CODE,
     BEAM_BATCH_PROTOCOL_VERSION,
+    PREFILL_BUDGET_EXCEEDED_CODE,
     BeamBatchItem,
     BeamBatchParams,
     BeamBatchRequest,
@@ -331,6 +332,7 @@ class BeamVllmEngineServicer(VllmEngineServicer):
             if result.failure is not None:
                 status = {
                     ADMISSION_REJECTED_CODE: grpc.StatusCode.INVALID_ARGUMENT,
+                    PREFILL_BUDGET_EXCEEDED_CODE: grpc.StatusCode.INVALID_ARGUMENT,
                     "engine_paused": grpc.StatusCode.UNAVAILABLE,
                 }.get(result.failure.code, grpc.StatusCode.INTERNAL)
                 await context.abort(status, result.failure.message)

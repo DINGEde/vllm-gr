@@ -32,6 +32,7 @@ from vllm_gr.entrypoints.grpc.serving import BeamVllmEngineServicer
 from vllm_gr.v1.beam.batch_contracts import (
     ADMISSION_REJECTED_CODE,
     BEAM_BATCH_PROTOCOL_VERSION,
+    PREFILL_BUDGET_EXCEEDED_CODE,
     BeamBatchFailure,
     BeamBatchOutput,
     BeamBatchResult,
@@ -975,7 +976,10 @@ def test_single_generate_keeps_original_response_shape() -> None:
 
 
 @pytest.mark.parametrize("width", [2, 5])  # type: ignore[misc]
-@pytest.mark.parametrize("code", [ADMISSION_REJECTED_CODE, "engine_paused", "model_failure"])  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "code",
+    [ADMISSION_REJECTED_CODE, PREFILL_BUDGET_EXCEEDED_CODE, "engine_paused", "model_failure"],
+)
 def test_terminal_failure_status_and_subsequent_valid_request(width: int, code: str) -> None:
     async def run() -> None:
         async with connection() as (stub, backend, submitted, servicer):
@@ -997,6 +1001,7 @@ def test_terminal_failure_status_and_subsequent_valid_request(width: int, code: 
                 await stub.GenerateBatch(pb.BatchGenerateRequest(requests=[request]), timeout=5)
             expected = {
                 ADMISSION_REJECTED_CODE: grpc.StatusCode.INVALID_ARGUMENT,
+                PREFILL_BUDGET_EXCEEDED_CODE: grpc.StatusCode.INVALID_ARGUMENT,
                 "engine_paused": grpc.StatusCode.UNAVAILABLE,
                 "model_failure": grpc.StatusCode.INTERNAL,
             }[code]
