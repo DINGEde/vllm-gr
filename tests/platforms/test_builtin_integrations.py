@@ -130,22 +130,30 @@ def test_cuda_prefill_cache_allocation(
 
 @pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
-    ("model_type", "dtype", "table", "override", "expected"),
+    ("model_type", "dtype", "table", "quantization", "use_default"),
     [
-        ("qwen3", torch.bfloat16, True, None, False),
-        ("qwen3", torch.bfloat16, True, True, True),
-        ("qwen3", torch.bfloat16, False, None, None),
-        ("qwen3", torch.float16, True, None, None),
-        ("llama", torch.bfloat16, True, None, None),
+        ("qwen3", torch.bfloat16, True, None, True),
+        ("qwen3", torch.bfloat16, False, None, False),
+        ("qwen3", torch.float16, True, None, False),
+        ("qwen3", torch.bfloat16, True, "fp8", False),
+        ("llama", torch.bfloat16, True, None, False),
     ],
 )
-def test_cuda_qwen3_table_beam_reduction_default(
-    model_type: str, dtype: torch.dtype, table: bool, override: bool | None, expected: bool | None
+@pytest.mark.parametrize("explicit_precision", [False, True])  # type: ignore[misc]
+def test_cuda_qwen3_table_beam_precision_default(
+    model_type: str,
+    dtype: torch.dtype,
+    table: bool,
+    quantization: str | None,
+    use_default: bool,
+    explicit_precision: bool,
 ) -> None:
-    key = "triton.persistent_reductions"
+    key = "emulate_precision_casts"
     options = {"combo_kernels": True}
-    if override is not None:
-        options[key] = override
+    hf_config = SimpleNamespace()
+    if explicit_precision:
+        options[key] = False
+        hf_config.head_dtype = "model"
     config = SimpleNamespace(
         additional_config={},
         cache_config=SimpleNamespace(enable_extensible_kv_cache=False),
@@ -156,7 +164,11 @@ def test_cuda_qwen3_table_beam_reduction_default(
             inductor_compile_config=options,
         ),
         model_config=SimpleNamespace(
-            dtype=dtype, hf_text_config=SimpleNamespace(model_type=model_type), enforce_eager=False
+            dtype=dtype,
+            hf_config=hf_config,
+            hf_text_config=SimpleNamespace(model_type=model_type),
+            enforce_eager=False,
+            quantization=quantization,
         ),
     )
     GRConfig(
@@ -167,7 +179,15 @@ def test_cuda_qwen3_table_beam_reduction_default(
 
     cuda.check_and_update_gr_config(config)
 
-    assert options.get(key) is expected
+    if explicit_precision:
+        assert options[key] is False
+        assert hf_config.head_dtype == "model"
+    elif use_default:
+        assert options[key] is True
+        assert hf_config.head_dtype == "float32"
+    else:
+        assert key not in options
+        assert not hasattr(hf_config, "head_dtype")
     assert options["combo_kernels"] is True
 
 

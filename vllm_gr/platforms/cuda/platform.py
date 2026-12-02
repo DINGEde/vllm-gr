@@ -44,18 +44,22 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
         if gr.beam_sid_stage_vocab:
             raise ValueError("beam.sid_stage_vocab requires NPU ModelRunner V1")
         compilation = config.compilation_config
+        model = config.model_config
         if (
             gr.beam_max_width is not None
             and gr.attention_backend is GRAttentionBackend.CUSTOM
             and gr.constraint_config.mode is ConstraintMode.TABLE
-            and config.model_config.dtype == torch.bfloat16
-            and config.model_config.hf_text_config.model_type == "qwen3"
+            and model.dtype == torch.bfloat16
+            and model.hf_text_config.model_type == "qwen3"
+            and model.quantization is None
             and compilation.mode is CompilationMode.VLLM_COMPILE
             and compilation.backend == "inductor"
         ):
-            # The persistent reduction changes BF16 Q/K norm and RoPE numerics
-            # on vLLM 0.34.0. Keep the regular reduction for ranking constrained beams.
-            compilation.inductor_compile_config.setdefault("triton.persistent_reductions", False)
+            # Keep eager BF16 rounding boundaries in the compiled backbone. Use
+            # FP32 projection output so close constrained logits retain their order.
+            compilation.inductor_compile_config.setdefault("emulate_precision_casts", True)
+            if getattr(model.hf_config, "head_dtype", None) is None:
+                model.hf_config.head_dtype = "float32"
         if (
             gr.beam_max_width is not None
             and gr.attention_backend is GRAttentionBackend.CUSTOM
