@@ -7,13 +7,18 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING, cast
 
+from vllm.logger import init_logger
 from vllm.platforms.cuda import CudaPlatform, CudaPlatformBase
 
 from .. import cuda_platform_plugin
 from ..interface import BeamAttentionExecution, GRPlatform
 
 if TYPE_CHECKING:
+    from vllm.config import VllmConfig
+
     from vllm_gr.v1.worker.prefill_graph_common import BasePrefillGraphRunner
+
+logger = init_logger(__name__)
 
 
 class CudaGRPlatform(GRPlatform, CudaPlatform):
@@ -28,14 +33,30 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
     def get_gr_worker_cls(self) -> str:
         return "vllm_gr.v1.worker.cuda.worker.CudaGRWorker"
 
-    def check_and_update_gr_config(self, config) -> None:
-        from vllm_gr.config import GRConfig
+    def check_and_update_gr_config(self, config: VllmConfig) -> None:
+        from vllm_gr.config import GRAttentionBackend, GRConfig
 
         gr = GRConfig.from_vllm_config(config)
         if gr.npu_decode_execution == "xllm":
             raise ValueError("CUDA does not support npu_decode_execution='xllm'")
         if gr.beam_sid_stage_vocab:
             raise ValueError("beam.sid_stage_vocab requires NPU ModelRunner V1")
+        if (
+            gr.beam_max_width is not None
+            and gr.attention_backend is GRAttentionBackend.CUSTOM
+            and gr.deployment.prefill_graph_enabled
+            and any(size > 1 for size in gr.deployment.beam_batch_sizes)
+            and not config.model_config.enforce_eager
+            and config.compilation_config.cudagraph_mode.has_full_cudagraphs()
+            and config.cache_config.enable_extensible_kv_cache
+        ):
+            # vLLM 0.34.0 can fail when a multi-request GR Prefill graph
+            # captured with extensible KV is replayed after cache sizing.
+            config.cache_config.enable_extensible_kv_cache = False
+            logger.warning(
+                "Using the fixed CUDA KV cache for multi-request GR Prefill FULL graphs "
+                "to avoid a replay failure with vLLM 0.34.0."
+            )
 
     def check_environment(self) -> dict[str, str]:
         from ..compat import check_vllm_runtime

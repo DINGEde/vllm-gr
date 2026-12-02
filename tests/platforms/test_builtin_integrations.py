@@ -9,9 +9,12 @@ from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import pytest
+from vllm.config.compilation import CUDAGraphMode
 
 from tests.helpers.ascend_platform import AscendGRPlatform
 from tests.helpers.cuda_platform import CudaGRPlatform
+from vllm_gr.config import GRAttentionBackend, GRConfig
+from vllm_gr.config.models import DeploymentOptions
 
 cuda = CudaGRPlatform()
 npu = AscendGRPlatform()
@@ -83,6 +86,44 @@ def test_ascend_binding_uses_resolved_decode_implementation(
 
 def test_cuda_runtime_patch_is_noop() -> None:
     assert cuda.prepare_gr_engine() == 0
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("batch_sizes", "prefill_enabled", "mode", "backend", "extensible"),
+    [
+        pytest.param((4,), True, CUDAGraphMode.FULL, "CUSTOM", False, id="full-multi"),
+        pytest.param((1,), True, CUDAGraphMode.FULL, "CUSTOM", True, id="full-single"),
+        pytest.param((4,), False, CUDAGraphMode.FULL, "CUSTOM", True, id="prefill-disabled"),
+        pytest.param((4,), True, CUDAGraphMode.PIECEWISE, "CUSTOM", True, id="piecewise"),
+        pytest.param((4,), True, CUDAGraphMode.FULL, None, True, id="native-attention"),
+    ],
+)
+def test_cuda_prefill_cache_allocation(
+    batch_sizes: tuple[int, ...],
+    prefill_enabled: bool,
+    mode: CUDAGraphMode,
+    backend: str | None,
+    extensible: bool,
+) -> None:
+    config = SimpleNamespace(
+        additional_config={},
+        cache_config=SimpleNamespace(enable_extensible_kv_cache=True),
+        compilation_config=SimpleNamespace(cudagraph_mode=mode),
+        model_config=SimpleNamespace(enforce_eager=False),
+    )
+    GRConfig(
+        beam_max_width=128,
+        attention_backend=GRAttentionBackend(backend) if backend is not None else None,
+        deployment=DeploymentOptions(
+            beam_batch_sizes=batch_sizes,
+            prefill_graph_enabled=prefill_enabled,
+        ),
+    ).write_to_vllm_config(config)
+
+    cuda.check_and_update_gr_config(config)
+
+    assert config.cache_config.enable_extensible_kv_cache is extensible
 
 
 def test_npu_runtime_patches_preserve_order_and_sum_counts(monkeypatch: pytest.MonkeyPatch) -> None:
