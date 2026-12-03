@@ -7,7 +7,6 @@ from importlib.util import find_spec
 import pytest
 from vllm.platforms.interface import Platform, PlatformEnum
 
-
 requires_native_v1_runner = pytest.mark.skipif(
     find_spec("vllm.v1.cudagraph_dispatcher") is None,
     reason="requires the native ModelRunner V1 contract used by Ascend",

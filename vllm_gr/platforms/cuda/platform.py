@@ -72,10 +72,13 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
             and compilation is not None
             and gr.attention_backend is GRAttentionBackend.CUSTOM
             and gr.deployment.prefill_graph_enabled
-            and any(size > 1 for size in gr.deployment.beam_batch_sizes)
             and not config.model_config.enforce_eager
             and compilation.cudagraph_mode.has_full_cudagraphs()
             and config.cache_config.enable_extensible_kv_cache
+            and any(
+                1 < size <= config.scheduler_config.max_num_seqs
+                for size in gr.deployment.beam_batch_sizes
+            )
         ):
             # vLLM 0.34.0 can fail when a multi-request GR Prefill graph
             # captured with extensible KV is replayed after cache sizing.

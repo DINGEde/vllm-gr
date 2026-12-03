@@ -35,6 +35,7 @@ def test_release_memory_only_cleans_available_cuda(
             operation.assert_not_called()
 
 
+@pytest.mark.l1  # type: ignore[misc]
 def test_release_memory_delegates_to_selected_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     release = Mock()
     platform = SimpleNamespace(release_accelerator_memory=release)
@@ -43,6 +44,7 @@ def test_release_memory_delegates_to_selected_platform(monkeypatch: pytest.Monke
     release.assert_called_once_with()
 
 
+@pytest.mark.l1  # type: ignore[misc]
 def test_release_memory_without_gr_platform_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     def unsupported() -> None:
         raise UnsupportedBackendError("No GR integration")

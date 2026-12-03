@@ -147,7 +147,10 @@ async def submit_gr_session_async(engine: Any, request: BeamBatchRequest) -> Asy
     from vllm.v1.engine.exceptions import EngineDeadError
     from vllm.v1.engine.output_processor import RequestOutputCollector
 
-    from vllm_gr.v1.engine.output_processor import add_beam_queue_usage, remove_beam_queue_usage
+    from vllm_gr.v1.engine.output_processor import (
+        add_beam_queue_usage,
+        remove_beam_queue_usage,
+    )
 
     native_request = request.items[0].request
     scheduler = engine.scheduler_config

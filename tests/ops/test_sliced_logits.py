@@ -36,18 +36,29 @@ def cpu_embedding_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize("mode_name", ["REPLICATED", "STANDARD", "FINE_GRAINED", "PCP_X_TP"])  # type: ignore[misc]
-def test_sliced_proxy_uses_source_head_replicated_mode(mode_name: str) -> None:
+def test_sliced_proxy_owns_local_projection_for_each_source_layout(mode_name: str) -> None:
     class ParallelMode(Enum):
         REPLICATED = auto()
         STANDARD = auto()
         FINE_GRAINED = auto()
         PCP_X_TP = auto()
 
-    original = SimpleNamespace(parallel_mode=ParallelMode[mode_name])
-    proxy = SlicedLMHeadProxy(original, torch.ones(4, 2), 4)
-    assert proxy.parallel_mode is ParallelMode.REPLICATED
+    original = SimpleNamespace(
+        parallel_mode=ParallelMode[mode_name],
+        tp_size=2,
+        org_vocab_size=8,
+        num_embeddings_per_partition=4,
+        quant_method=object(),
+    )
+    sliced_weight = nn.Parameter(torch.ones(3, 2), requires_grad=False)
+    proxy = SlicedLMHeadProxy(original, sliced_weight, sliced_weight.shape[0])
+
+    assert proxy.weight is sliced_weight
+    assert proxy.quant_method is original.quant_method
+    assert proxy.num_embeddings_per_partition == proxy.org_vocab_size == sliced_weight.shape[0]
     assert proxy.tp_size == 1
     assert original.parallel_mode is ParallelMode[mode_name]
+    assert original.tp_size == 2
 
 
 @pytest.mark.l1  # type: ignore[misc]
@@ -449,7 +460,9 @@ def test_native_quantized_head_dtype_rejection() -> None:
 
 
 def test_gr_projection_scope_restores_full_vocab_after_exception() -> None:
-    from vllm.model_executor.layers.vocab_parallel_embedding import UnquantizedEmbeddingMethod
+    from vllm.model_executor.layers.vocab_parallel_embedding import (
+        UnquantizedEmbeddingMethod,
+    )
 
     from vllm_gr.v1.worker.sliced_logits_patch import gr_vocab_slice
 

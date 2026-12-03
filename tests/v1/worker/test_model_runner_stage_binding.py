@@ -111,6 +111,7 @@ def test_shared_stage_dispatch_requires_binding(
     monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
     from vllm_gr.v1.worker.gr_execution import _dispatch_stage_frame
+
     cuda_owner = Mock(side_effect=AssertionError("unbound CUDA dispatch allocated an owner"))
     monkeypatch.setattr(stages, "get_stage_runner", cuda_owner)
     output = _scheduled_frame(**{GR_STAGE_OUTPUT_ATTR: {"session": object()}})

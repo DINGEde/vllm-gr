@@ -66,9 +66,7 @@ def runtime_identity(worker=None):
         "platform": qualified_name(current_platform),
         "legacy_distribution": legacy_distribution,
         "legacy_modules": sorted(
-            name
-            for name in sys.modules
-            if name == "vllm_ascend" or name.startswith("vllm_ascend.")
+            name for name in sys.modules if name == "vllm_ascend" or name.startswith("vllm_ascend.")
         ),
         "legacy_libraries": [
             line.split()[-1]
@@ -85,6 +83,7 @@ def runtime_identity(worker=None):
             gr_bound=runner._gr_ready,
         )
     return identity
+
 
 class RuntimeIdentityExtension:
     """Named, test-only native RPC; no callable or pickle serialization."""

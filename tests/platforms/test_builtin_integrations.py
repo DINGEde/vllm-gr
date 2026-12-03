@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -51,17 +51,23 @@ def test_cuda_runtime_patch_is_noop() -> None:
 
 @pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
-    ("batch_sizes", "prefill_enabled", "mode", "backend", "extensible"),
+    ("batch_sizes", "max_num_seqs", "prefill_enabled", "mode", "backend", "extensible"),
     [
-        pytest.param((4,), True, CUDAGraphMode.FULL, "CUSTOM", False, id="full-multi"),
-        pytest.param((1,), True, CUDAGraphMode.FULL, "CUSTOM", True, id="full-single"),
-        pytest.param((4,), False, CUDAGraphMode.FULL, "CUSTOM", True, id="prefill-disabled"),
-        pytest.param((4,), True, CUDAGraphMode.PIECEWISE, "CUSTOM", True, id="piecewise"),
-        pytest.param((4,), True, CUDAGraphMode.FULL, None, True, id="native-attention"),
+        pytest.param((4,), 4, True, CUDAGraphMode.FULL, "CUSTOM", False, id="full-multi"),
+        pytest.param((1,), 4, True, CUDAGraphMode.FULL, "CUSTOM", True, id="full-single"),
+        pytest.param((4,), 4, False, CUDAGraphMode.FULL, "CUSTOM", True, id="prefill-disabled"),
+        pytest.param((4,), 4, True, CUDAGraphMode.PIECEWISE, "CUSTOM", True, id="piecewise"),
+        pytest.param((4,), 4, True, CUDAGraphMode.FULL, None, True, id="native-attention"),
+        pytest.param((1, 2, 4), 1, True, CUDAGraphMode.FULL, "CUSTOM", True, id="capacity-one"),
+        pytest.param((4,), 2, True, CUDAGraphMode.FULL, "CUSTOM", True, id="case-over-capacity"),
+        pytest.param(
+            (1, 2, 4), 2, True, CUDAGraphMode.FULL, "CUSTOM", False, id="case-at-capacity"
+        ),
     ],
 )
 def test_cuda_prefill_cache_allocation(
     batch_sizes: tuple[int, ...],
+    max_num_seqs: int,
     prefill_enabled: bool,
     mode: CUDAGraphMode,
     backend: str | None,
@@ -72,6 +78,7 @@ def test_cuda_prefill_cache_allocation(
         cache_config=SimpleNamespace(enable_extensible_kv_cache=True),
         compilation_config=SimpleNamespace(cudagraph_mode=mode),
         model_config=SimpleNamespace(enforce_eager=False),
+        scheduler_config=SimpleNamespace(max_num_seqs=max_num_seqs),
     )
     GRConfig(
         beam_max_width=128,

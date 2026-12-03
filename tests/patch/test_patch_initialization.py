@@ -272,8 +272,6 @@ def test_scheduler_plan_repairs_partial_install(
     assert install() is BeamPatchStatus.ALREADY_APPLIED
 
 
-
-
 @pytest.mark.parametrize(
     ("class_name", "method_name"),
     [

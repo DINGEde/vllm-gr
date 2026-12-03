@@ -13,7 +13,10 @@ from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.worker.gpu.block_table import BlockTables
 from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 
-from tests.kernels.v2_input_test_utils import make_native_v2_worker, make_prefill_metadata
+from tests.kernels.v2_input_test_utils import (
+    make_native_v2_worker,
+    make_prefill_metadata,
+)
 from vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 import CudaStageHooksV2
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")

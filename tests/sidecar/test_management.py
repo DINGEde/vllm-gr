@@ -553,7 +553,10 @@ def test_partial_native_reload_remains_invalid_after_sidecar_restart_and_withdra
     import torch
     from pydantic import TypeAdapter
     from vllm import envs
-    from vllm.model_executor.model_loader.reload import lifecycle, record_metadata_for_reloading
+    from vllm.model_executor.model_loader.reload import (
+        lifecycle,
+        record_metadata_for_reloading,
+    )
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
     from vllm_gr.sidecar import (

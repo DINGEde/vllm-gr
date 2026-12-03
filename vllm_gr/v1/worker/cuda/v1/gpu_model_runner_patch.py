@@ -310,8 +310,8 @@ def _dummy_beam_forward(
         capture: ``True`` for the FULL-mode capture forward; ``False`` for
             eager warmup forwards (NONE mode — primes Triton JIT + FA2 shapes).
     """
-    from vllm.forward_context import set_forward_context
     from vllm.config import CUDAGraphMode
+    from vllm.forward_context import set_forward_context
 
     from vllm_gr.v1.beam import BEAM_DATA_VAR
 

@@ -331,9 +331,15 @@ def test_prefix_cache_prefill_budget_fallback_preserves_prompt_order_and_selecto
     monkeypatch: pytest.MonkeyPatch,
     outcome: str,
 ) -> None:
-    from vllm_gr.entrypoints.beam_search.exceptions import BeamSearchEngineError, failure_exception
+    from vllm_gr.entrypoints.beam_search.exceptions import (
+        BeamSearchEngineError,
+        failure_exception,
+    )
     from vllm_gr.entrypoints.openai.beam_search_patch import _COMPLETION_TRIE_IDS
-    from vllm_gr.v1.beam.batch_contracts import PREFILL_BUDGET_EXCEEDED_CODE, BeamBatchFailure
+    from vllm_gr.v1.beam.batch_contracts import (
+        PREFILL_BUDGET_EXCEEDED_CODE,
+        BeamBatchFailure,
+    )
 
     serving = make_serving(
         engine_inputs=[0, 1], prompt_lengths={0: 80, 1: 80}, max_num_batched_tokens=128
@@ -726,14 +732,13 @@ def test_decode_capacity_is_checked_before_batch_submission(
 
         # A platform plugin can admit its own physical Decode row budget.
         limits = BeamLimits(
-            "vendor",
-            tokens,
-            False,
-            None,
-            "v2",
-            None,
-            None,
-            backend_id="vendor",
+            device_type="vendor",
+            max_decode_rows=tokens,
+            retain_candidate_widths=False,
+            constraint_backend=None,
+            runner_generation="v2",
+            local_kv_heads=None,
+            head_size=None,
             supports_unconstrained=True,
         )
         monkeypatch.setattr(beam_requests, "beam_limits", lambda _: limits)

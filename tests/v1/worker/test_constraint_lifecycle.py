@@ -429,7 +429,10 @@ def test_two_runners_keep_independent_projection_windows(monkeypatch: pytest.Mon
     from vllm_gr.v1.worker.cuda.constraint_projection import (
         prepare_cuda_constraint_projection,
     )
-    from vllm_gr.v1.worker.sliced_logits_patch import apply_sliced_logits_patch, gr_vocab_slice
+    from vllm_gr.v1.worker.sliced_logits_patch import (
+        apply_sliced_logits_patch,
+        gr_vocab_slice,
+    )
 
     apply_sliced_logits_patch()
     backends = []
