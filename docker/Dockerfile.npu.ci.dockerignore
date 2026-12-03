@@ -12,5 +12,11 @@
 !requirements/
 !vllm_gr/
 !benchmarks/open_one_rec/
+!plugins/ascend/
+!docker/ascend/
 **/__pycache__/
+**/*.pyc
+**/*.egg-info/
+**/build/
+**/dist/
 vllm_gr/_version.py

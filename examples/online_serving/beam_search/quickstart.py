@@ -176,7 +176,7 @@ def main() -> None:
     parser.add_argument(
         "--prompt", type=Path, help='UTF-8 prompt file (default: "Recommend the next video.")'
     )
-    parser.add_argument("--constraint-backend", choices=("cuda", "npu"), default="cuda")
+    parser.add_argument("--constraint-backend", choices=("cuda",), default="cuda")
     parser.add_argument(
         "--catalog",
         type=Path,
@@ -227,8 +227,6 @@ def main() -> None:
         "ONEREC_BASE_URL": f"http://127.0.0.1:{port}",
         "ONEREC_SERVED_MODEL_NAME": workdir.name,
     }
-    if args.constraint_backend == "npu":
-        env["VLLM_USE_V2_MODEL_RUNNER"] = "0"
     command = [
         "vllm",
         "serve",

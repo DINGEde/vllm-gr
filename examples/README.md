@@ -2,8 +2,7 @@
 
 ## Run OneRec offline
 
-Install the [CUDA runtime](../docs/getting_started/installation/gpu.md) or
-[Ascend runtime](../docs/getting_started/installation/npu.md). Run these commands from the
+Install the [CUDA runtime](../docs/getting_started/installation/gpu.md). Run these commands from the
 repository root in Bash. The first run needs only a local OneRec-1.7B model
 snapshot with its tokenizer.
 
@@ -25,13 +24,6 @@ hf download OpenOneRec/OneRec-1.7B --local-dir "$ONEREC_MODEL"
 
 ```bash
 python examples/offline_inference/beam_search/quickstart.py --model "$ONEREC_MODEL"
-```
-
-### Ascend
-
-```bash
-python examples/offline_inference/beam_search/quickstart.py \
-  --model "$ONEREC_MODEL" --constraint-backend npu --execution eager
 ```
 
 ### Expected output
@@ -56,7 +48,7 @@ with Bash and curl 7.76 or later, run:
 python examples/online_serving/beam_search/quickstart.py --model "$ONEREC_MODEL"
 ```
 
-On Ascend, append `--constraint-backend npu`. The command starts a local
+The command starts a local
 server, sends one prompt, prints the returned SIDs, verifies them against the
 two-entry sample catalog, and stops the server. If both SIDs are returned, the
 last verification line reads `SUCCESS: All 2 generated SIDs exist in the catalog.`
@@ -85,8 +77,6 @@ Trie updates for running gRPC instances and check the version on each instance.
 The CUDA examples use ModelRunner V2 with vLLM 0.34.0. See the
 [configuration guide](../docs/configuration/README.md#modelrunner-selection)
 and [Prefill capture guide](../docs/design/feature/cuda_prefill_graph.md#configuration).
-The [Ascend guide](../docs/getting_started/installation/npu.md) covers the
-0.30 vendor stack.
 
 ## Measure performance
 

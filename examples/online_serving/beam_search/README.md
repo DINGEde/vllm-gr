@@ -5,14 +5,12 @@ Run one verified request against a temporary local server, or
 
 ## Prepare the environment and inputs
 
-Install the [CUDA runtime](../../../docs/getting_started/installation/gpu.md) or
-[Ascend runtime](../../../docs/getting_started/installation/npu.md). Set `ONEREC_MODEL` to a
+Install the [CUDA runtime](../../../docs/getting_started/installation/gpu.md). Set `ONEREC_MODEL` to a
 [local OneRec snapshot with its tokenizer](../../README.md#run-onerec-offline).
 Run the commands below from the repository root on Linux with Python, Bash
 and curl 7.76 or later.
 Apply the [vLLM CLI dispatch patch](../../../docs/cli/README.md#enable-gr-dispatch).
-Check the installed runtime with `vllm check-env --gr` on CUDA or
-`vllm check-env --gr --npu` on Ascend.
+Check the installed runtime with `vllm check-env --gr`.
 
 ## Run one request
 
@@ -20,7 +18,7 @@ Check the installed runtime with `vllm check-env --gr` on CUDA or
 python examples/online_serving/beam_search/quickstart.py --model "$ONEREC_MODEL"
 ```
 
-On Ascend, append `--constraint-backend npu`. The quickstart builds a
+The quickstart builds a
 Constraint Table from the [two-SID sample](../catalog/sample_catalog.json),
 starts `vllm serve` on a loopback port, and sends `Recommend the next video.`
 at its natural length. It requests width 128 with three SID components.
@@ -84,8 +82,7 @@ client flags configure the request. Library defaults can differ.
 
 ## Start the server
 
-CUDA uses ModelRunner V2. For Ascend, use the 0.30 release and the
-[matching vendor stack](../../../docs/getting_started/installation/npu.md).
+CUDA uses ModelRunner V2 with vLLM 0.34.0.
 
 ```bash
 export ONEREC_SERVED_MODEL_NAME=onerec
