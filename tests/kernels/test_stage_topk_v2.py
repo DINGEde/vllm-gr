@@ -79,7 +79,7 @@ def test_stage_capacities_and_graph_replay(dtype, k, case):
 
 def test_stage_specialization_preserves_multi_trie_roots():
     from vllm_gr.constraints.backend import ConstraintMetadata
-    from vllm_gr.constraints.loader import _upload_cuda_backend
+    from vllm_gr.constraints.cuda_loader import _upload_cuda_backend
 
     table = _stage_tries()
     # The larger root requires capacities (16, 8, 4) at K=4. Ascending
@@ -140,7 +140,7 @@ def test_stage_warmup_covers_request_variants(
     monkeypatch, dtype, trie_count, prefix1_degree, max_top_k
 ):
     from vllm_gr.constraints.backend import ConstraintMetadata
-    from vllm_gr.constraints.loader import _upload_cuda_backend
+    from vllm_gr.constraints.cuda_loader import _upload_cuda_backend
     from vllm_gr.ops.cuda.rec_constrained_topk import _stage_topk_kernel
 
     backend, _ = _upload_cuda_backend(

@@ -22,7 +22,7 @@ from tests.kernels.beam_stage_test_utils import (
 )
 from vllm_gr.config.models import DeploymentOptions
 from vllm_gr.constraints.cuda_backend import CUDAConstraintBackend
-from vllm_gr.constraints.loader import _upload_cuda_backend
+from vllm_gr.constraints.cuda_loader import _upload_cuda_backend
 from vllm_gr.v1.beam.dispatch import GRStageKind
 from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import (
     get_stage_runner,

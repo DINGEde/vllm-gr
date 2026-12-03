@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import torch
 import triton
@@ -22,6 +22,7 @@ from vllm_gr.ops.cuda.beam_selection import (
 )
 from vllm_gr.v1.beam.execution_batch import BeamBatchExecutionView
 from vllm_gr.v1.beam.session import BeamSearchSession
+from vllm_gr.v1.worker.cuda.attention_context import CudaBeamAttentionContext
 from vllm_gr.v1.worker.cuda.beam_state import BeamSearchState
 from vllm_gr.v1.worker.cuda.gpu_postprocess_workspace import BeamPostprocessWorkspace
 
@@ -96,7 +97,7 @@ class BeamSearchRunner:
             raise TypeError("workspace_index must be an integer")
         if not 0 <= workspace_index < workspace.max_batch:
             raise ValueError("workspace_index exceeds workspace capacity")
-        context = session.context
+        context = cast(CudaBeamAttentionContext, session.context)
         width = state.beam_width
         if state.device.type != "cuda":
             raise ValueError("BeamSearchRunner requires CUDA state")

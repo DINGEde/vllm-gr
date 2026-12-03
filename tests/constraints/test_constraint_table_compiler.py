@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 
 from vllm_gr.constraints.compiler import (
-    MAX_TOP_K,
     ConstraintTableCompiler,
     ConstraintTableResource,
     validate_resource_tables,
@@ -23,10 +22,9 @@ from vllm_gr.constraints.json_compiler import compile_relations_json
 def _make_tokenizer() -> MagicMock:
     """A tokenizer whose vocab maps ``str(i) -> i`` for the string-token tests.
 
-    The vocabulary covers 0..999 so every token the tests use (including the
-    degree test, which goes up to ``MAX_TOP_K + 1``) is a member; a wide enough
-    vocab keeps the ``get_vocab`` unknown-token check from firing before the
-    degree check.
+    The vocabulary covers 0..999 so every token in the wide-degree test is
+    valid. This keeps the unknown-token check from firing before the degree
+    check.
     """
     result = MagicMock()
     result.convert_tokens_to_ids.side_effect = lambda values: [int(value) for value in values]
@@ -145,10 +143,10 @@ def test_rejects_empty_triples(tokenizer: MagicMock) -> None:
 
 
 def test_compiles_wide_degree_over_top_k(tokenizer: MagicMock) -> None:
-    """A prefix with more valid continuations than MAX_TOP_K must compile.
+    """A prefix with 512 valid continuations must compile.
 
-    top_k (<= 256) is a runtime output limit; the candidate degree is not.  The
-    operator's bucketed top-k handles wide candidate sets.
+    The runtime's per-row top-k output limit (256) does not cap the number of
+    valid continuations a table can store.
     """
     degree = 512
     wide = [["1", str(i), str(i)] for i in range(degree)]
@@ -158,7 +156,6 @@ def test_compiles_wide_degree_over_top_k(tokenizer: MagicMock) -> None:
     assert resource.max_prefix1_degree == degree
     assert resource.max_prefix2_degree == 1
     assert len(resource.prefix1_values) == degree
-    assert resource.max_prefix1_degree > MAX_TOP_K
 
 
 def test_digest_differs_when_vocab_size_changes(tokenizer: MagicMock) -> None:

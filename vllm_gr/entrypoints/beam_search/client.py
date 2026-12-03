@@ -11,7 +11,11 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from vllm.exceptions import GracefulHTTPError, RetryableRequestError, VLLMValidationError
+from vllm.exceptions import (
+    GracefulHTTPError,
+    RetryableRequestError,
+    VLLMValidationError,
+)
 from vllm.v1.engine.exceptions import EngineDeadError
 
 from vllm_gr.entrypoints.beam_search.exceptions import failure_exception

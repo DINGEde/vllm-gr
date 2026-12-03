@@ -148,7 +148,8 @@ def packed_request(request):
 
 def receipt(scheduled, *, finished=None, released=None):
     mapping = getattr(scheduled, GR_STAGE_OUTPUT_ATTR, {})
-    ids, sampled, results = [], [], {}
+    ids, results = [], {}
+    sampled: list[list[int]] = []
     for name, m in mapping.items():
         ids.extend(m.request_ids)
         sampled.extend([0] if m.produces_output else [] for _ in m.request_ids)

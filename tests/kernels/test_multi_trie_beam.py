@@ -19,7 +19,7 @@ from tests.kernels.beam_stage_test_utils import (
     install_decode_model,
     metadata,
 )
-from vllm_gr.constraints.loader import _upload_cuda_backend
+from vllm_gr.constraints.cuda_loader import _upload_cuda_backend
 from vllm_gr.constraints.versioned_table import VersionedConstraintTable
 from vllm_gr.v1.beam.dispatch import GR_WORKER_RESULT_ATTR
 from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import get_stage_runner

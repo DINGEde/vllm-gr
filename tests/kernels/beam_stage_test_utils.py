@@ -16,7 +16,7 @@ from tests.helpers.beam_requests import make_batch_request
 from tests.helpers.gr_config import engine_config, table_constraint, worker_config
 from vllm_gr.config import SUPPORTED_BEAM_BATCH_SIZES, GRConfig
 from vllm_gr.config.models import DEFAULT_DEPLOYMENT
-from vllm_gr.constraints.loader import _upload_cuda_backend
+from vllm_gr.constraints.cuda_loader import _upload_cuda_backend
 from vllm_gr.constraints.versioned_table import VersionedConstraintTable
 from vllm_gr.v1.attention.backends.beam_attn import BeamAttentionImpl
 from vllm_gr.v1.beam.dispatch import (

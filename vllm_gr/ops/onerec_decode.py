@@ -478,7 +478,9 @@ def _beam_search_group_cuda_dispatch(
     current_step: int,
     top_k: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    from vllm_gr.ops.cuda.beam_selection import _beam_search_group_cuda_dispatch as dispatch
+    from vllm_gr.ops.cuda.beam_selection import (
+        _beam_search_group_cuda_dispatch as dispatch,
+    )
 
     return dispatch(log_probs, top_tokens, top_probs, sequence, current_step, top_k)
 

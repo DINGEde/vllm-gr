@@ -144,7 +144,7 @@ def _short_suffix_engine_config(
     fa_version: Literal[2, 3, 4] | None = None,
     custom: bool = True,
 ) -> tuple[SimpleNamespace, SimpleNamespace]:
-    from vllm.config import AttentionConfig, CacheConfig
+    from vllm.config import AttentionConfig, CacheConfig, ParallelConfig
 
     from vllm_gr.engine import arg_utils_gr
 
@@ -158,6 +158,7 @@ def _short_suffix_engine_config(
             backend="CUSTOM" if custom else None, flash_attn_version=fa_version
         ),
         cache_config=CacheConfig(enable_prefix_caching=False),
+        parallel_config=ParallelConfig(),
         scheduler_config=SimpleNamespace(async_scheduling=True, enable_chunked_prefill=False),
     )
     from vllm_gr.config import load_gr_config

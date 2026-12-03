@@ -21,7 +21,11 @@ import torch
 from vllm.compilation.cuda_graph import CUDAGraphWrapper
 from vllm.config import CompilationConfig, VllmConfig
 from vllm.config.compilation import CUDAGraphMode as Mode
-from vllm.forward_context import BatchDescriptor, get_forward_context, set_forward_context
+from vllm.forward_context import (
+    BatchDescriptor,
+    get_forward_context,
+    set_forward_context,
+)
 from vllm.v1.worker.gpu import cudagraph_utils as native
 
 from vllm_gr.config import GRConfig

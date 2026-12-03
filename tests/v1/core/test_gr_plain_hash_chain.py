@@ -13,9 +13,11 @@ from tests.v1.beam.test_numpy_tokens import native
 pytestmark = [pytest.mark.cpu_test, pytest.mark.l1]
 
 
-@pytest.mark.parametrize("block_size", [16, 64])
-@pytest.mark.parametrize("lookahead", [0, 1, 2])
-def test_native_prefix_hashes_match_frontend_and_incremental_paths(block_size, lookahead):
+@pytest.mark.parametrize("block_size", [16, 64])  # type: ignore[misc]
+@pytest.mark.parametrize("lookahead", [0, 1, 2])  # type: ignore[misc]
+def test_native_prefix_hashes_match_frontend_and_incremental_paths(
+    block_size: int, lookahead: int
+) -> None:
     if getattr(kv, "NONE_HASH", None) is None:
         kv.init_none_hash(sha256)
     hasher = kv.get_request_block_hasher(block_size, sha256, lookahead)

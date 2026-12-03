@@ -69,7 +69,7 @@ def test_dynamic_stage_execution_and_reuse(
     gc.collect()
     worker = admission_worker()
     from tests.constraints.test_table import make_table
-    from vllm_gr.constraints.loader import _upload_cuda_backend
+    from vllm_gr.constraints.cuda_loader import _upload_cuda_backend
 
     backend, _ = _upload_cuda_backend(
         make_table(),

@@ -11,7 +11,6 @@ from importlib.util import find_spec
 import triton
 from triton.backends import backends
 
-
 expected = {
     "vllm": "0.34.0+empty",
     "torch": "2.10.0+cpu",

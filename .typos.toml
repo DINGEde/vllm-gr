@@ -4,3 +4,6 @@
 [default.extend-words]
 cann = "cann"
 thw = "thw"
+
+[default.extend-identifiers]
+arange_np = "arange_np"

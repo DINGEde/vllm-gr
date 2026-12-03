@@ -26,8 +26,9 @@ from vllm_gr.constraints.backend import (
     ConstraintOutput,
 )
 from vllm_gr.constraints.cpu_backend import CPUConstraintBackend
+from vllm_gr.constraints.cuda_loader import _upload_cuda_backend
 from vllm_gr.constraints.json_compiler import compile_relations_json
-from vllm_gr.constraints.loader import _upload_cuda_backend, load_constraint_backend
+from vllm_gr.constraints.loader import load_constraint_backend
 from vllm_gr.constraints.table import ConstraintTable, validate_constraint_table
 from vllm_gr.ops.cuda.rec_constrained_topk import rec_constrained_topk_cuda
 
