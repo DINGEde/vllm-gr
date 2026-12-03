@@ -186,7 +186,7 @@ def test_http_quickstart_verifies_results(
 
 @pytest.mark.parametrize(  # type: ignore[misc]
     ("backend", "override", "runner_env"),
-    [("cuda", None, None), ("cuda", "0", "0"), ("npu", "1", "0")],
+    [("cuda", None, None), ("cuda", "0", "0")],
 )
 def test_http_quickstart_configures_runner_env(
     backend: str,

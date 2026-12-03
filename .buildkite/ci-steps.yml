@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
+
+steps:
+  - label: "Build CUDA CI image"
+    key: cuda-image-build
+    agents:
+      queue: medium_cpu_queue_premerge
+    command: bash .buildkite/common/scripts/build-ci-image.sh
+
+  - label: "Upload CUDA ready pipeline"
+    key: upload-ready-pipeline
+    if: &ready_condition >-
+      build.pull_request.id != null &&
+      build.pull_request.base_branch == "main" &&
+      build.pull_request.draft == false &&
+      build.pull_request.labels includes "ready"
+    depends_on: cuda-image-build
+    agents:
+      queue: medium_cpu_queue_premerge
+    command: python3 .buildkite/common/scripts/upload_pipeline.py --upload .buildkite/test-cuda-ready.yml
+
+  - label: "Upload CUDA merge pipeline"
+    key: upload-merge-pipeline
+    if: &merge_condition >-
+      build.env("NIGHTLY") != "1" &&
+      ((build.branch == "main" && build.pull_request.id == null) ||
+       (build.pull_request.id != null &&
+        build.pull_request.base_branch == "main" &&
+        build.pull_request.draft == false &&
+        build.pull_request.labels includes "merge-test"))
+    depends_on: cuda-image-build
+    agents:
+      queue: medium_cpu_queue_premerge
+    command: python3 .buildkite/common/scripts/upload_pipeline.py --upload .buildkite/test-cuda-merge.yml

@@ -73,17 +73,15 @@ for module_name in (
     "torch_npu",
     "vllm_ascend",
     "vllm_gr.v1.worker.cuda.v1.gpu_model_runner_patch",
-    "vllm_gr.v1.worker.npu.npu_model_runner_patch",
     "vllm_gr.v1.attention.backends.beam_attn_gpu",
-    "vllm_gr.v1.attention.backends.beam_attn_npu",
-    "vllm_gr.platforms.ascend.config_patch",
-    "vllm_gr.v1.worker.npu.startup_patch",
-    "vllm_gr.v1.worker.npu.kv_layout_patch",
+    "vllm_gr_ascend.gr_platform",
+    "vllm_gr_ascend.worker",
+    "vllm_gr_ascend.model_runner",
 ):
     assert module_name not in sys.modules, module_name
 
 from vllm_gr.platforms import BUILTIN_PROBES
-assert set(BUILTIN_PROBES) == {"cuda", "ascend"}
+assert set(BUILTIN_PROBES) == {"cuda"}
 assert "torch_npu" not in sys.modules
 
 from tests.helpers.native_platform import native_platform
@@ -91,7 +89,7 @@ import vllm.platforms
 vllm.platforms.current_platform = native_platform("CUDA", "cuda")
 from vllm_gr.platforms import get_current_gr_platform
 assert get_current_gr_platform().backend_id == "cuda"
-assert "vllm_gr.platforms.ascend.platform" not in sys.modules
+assert "vllm_gr_ascend.gr_platform" not in sys.modules
 """
 
     subprocess.run(
@@ -158,10 +156,9 @@ import sys
 # contract is that vllm-gr's own Ascend integration stays unloaded while the
 # CUDA integration initializes.
 blocked = (
-    "vllm_gr.platforms.ascend.config_patch",
-    "vllm_gr.platforms.ascend.spawn_patch",
-    "vllm_gr.v1.worker.npu.startup_patch",
-    "vllm_gr.v1.worker.npu.kv_layout_patch",
+    "vllm_gr_ascend.gr_platform",
+    "vllm_gr_ascend.worker",
+    "vllm_gr_ascend.model_runner",
 )
 
 def reject_ascend(event, args):
@@ -233,7 +230,7 @@ import os
 import sys
 from unittest.mock import Mock
 
-blocked_packages = ("vllm_gr.v1.worker.cuda.v1", "vllm_gr.v1.worker.npu")
+blocked_packages = ("vllm_gr.v1.worker.cuda.v1", "vllm_gr_ascend")
 
 def forbidden(name):
     return name == "vllm_gr.v1.worker.model_runner_common" or any(
@@ -264,13 +261,38 @@ pytestmark = pytest.mark.cpu_test
 
 
 @pytest.mark.l1  # type: ignore[misc]
+def test_public_ops_register_cuda_without_importing_backend() -> None:
+    code = """
+import os
+import sys
+
+os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
+os.environ["VLLM_PLUGINS"] = ""
+import torch
+import vllm_gr.ops
+
+for name in ("beam_search_group", "beam_search_rec_final_select"):
+    assert torch._C._dispatch_has_kernel_for_dispatch_key(f"vllm_gr::{name}", "CUDA"), name
+assert "vllm_gr.ops.cuda.beam_selection" not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.l1  # type: ignore[misc]
 def test_runner_contracts_import_stays_hardware_free() -> None:
     code = """
 import sys
-from vllm_gr.v1.worker import cuda, model_runner_contracts, npu, runner
+from vllm_gr.v1.worker import cuda, model_runner_contracts, runner
 from vllm_gr.v1.worker.cuda import v1, v2
 
-for package in (cuda, v1, v2, npu):
+for package in (cuda, v1, v2):
     assert not any(
         name.startswith(package.__name__ + ".")
         and (package is not cuda or name not in (v1.__name__, v2.__name__))
@@ -333,7 +355,7 @@ for suffix in (
 
 unexpected = [
     name for name in sys.modules
-    if name.startswith(("vllm_gr.v1.worker.cuda.", "vllm_gr.v1.worker.npu."))
+    if name.startswith(("vllm_gr.v1.worker.cuda.", "vllm_gr_ascend."))
     or name == "torch_npu" or name.startswith("torch_npu.")
 ]
 assert not unexpected, unexpected

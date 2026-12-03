@@ -68,10 +68,9 @@ extension of vLLM.
 
 Install vLLM-GR with [vLLM 0.34.0 on CUDA](getting_started/installation/gpu.md),
 then run the [OneRec quickstart](getting_started/quickstart.md) to generate
-your first ranked candidates. The [Ascend guide](getting_started/installation/npu.md)
-describes the 0.30 vendor stack.
+your first ranked candidates.
 
-The first release includes CUDA and Ascend inference and
+GR includes CUDA inference and
 [experimental gRPC serving](serving/grpc.md). See the
 [feature matrix](user_guide/feature_compatibility.md) for device-specific limits.
 
@@ -82,7 +81,7 @@ The first release includes CUDA and Ascend inference and
 | Install and run a model for the first time | [Getting started](getting_started/README.md) |
 | Send a request over HTTP or gRPC | [Serving APIs](serving/README.md) |
 | Scale replicas, update a running service, or monitor it | [Deployment and operations](user_guide/README.md#deployment-and-operations) |
-| Check which Beam features work on CUDA or Ascend | [Features and compatibility](user_guide/feature_compatibility.md) |
+| Check which Beam features work on a supported platform | [Features and compatibility](user_guide/feature_compatibility.md) |
 | Run an offline or online example | [Examples](examples/README.md) |
 | Configure Beam search or a constraint table | [Configuration](configuration/README.md) |
 | Look up a command | [CLI reference](cli/README.md) |
