@@ -188,6 +188,9 @@ def test_canonical_worker_enables_vocab_slice_before_first_forward(
     from vllm_gr.config.parser import gr_config_to_mapping
     from vllm_gr.constraints.artifact_compiler import ConstraintTableArtifactCompiler
     from vllm_gr.constraints.json_compiler import compile_relations_json
+    from vllm_gr.v1.worker.cuda.constraint_projection import (
+        prepare_cuda_constraint_projection,
+    )
     from vllm_gr.v1.worker.model_runner_patch import (
         make_load_model_with_constraint_backend,
         make_shutdown_with_constraint_backend,
@@ -249,7 +252,9 @@ def test_canonical_worker_enables_vocab_slice_before_first_forward(
             self.model = torch.nn.Sequential(LogitsProcessor(256))
         self.model[0]._gather_logits = lambda logits: logits
 
-    load = make_load_model_with_constraint_backend(load_weights)
+    load = make_load_model_with_constraint_backend(
+        load_weights, prepare_backend=prepare_cuda_constraint_projection
+    )
     shutdown = make_shutdown_with_constraint_backend()
     try:
         load(runner)
@@ -320,7 +325,9 @@ def test_canonical_worker_enables_vocab_slice_before_first_forward(
             torch.testing.assert_close(actual.logprobs, slice_ref, atol=2e-3, rtol=2e-3)
             torch.testing.assert_close(expected.logprobs, full_ref, atol=2e-3, rtol=2e-3)
         # A reload must clear the old slice before constructing the next model.
+        previous_processor = runner.model[0]
         load(runner)
+        assert previous_processor._gr_vocab_slice is None
         assert runner.model[0]._gr_vocab_slice == (offset, slice_size)
     finally:
         shutdown(runner)
