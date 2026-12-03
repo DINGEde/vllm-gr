@@ -106,7 +106,6 @@ Installer: `vllm_gr.v1.core.sched.scheduler_patch.apply_scheduler_patch`
 
 Risk: `critical`; process roles: `engine_core`
 
-
 ### GR-PATCH-015 — Sliced Vocabulary Projection
 
 Scope: `core`; backend ID: `null`
