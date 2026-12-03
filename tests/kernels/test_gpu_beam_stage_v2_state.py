@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 """Exercise GR stage boundaries against real ModelRunner V2 request state."""
 
+from collections.abc import Collection
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -38,10 +39,13 @@ def test_full_prefill_advances_native_state_without_counting_padding(
     monkeypatch, cached, array_backed
 ):
     prompt = list(range(10, 18))
-    tokens = prompt
+    tokens: Collection[int] = prompt
     if array_backed:
-        tokens = np.asarray(prompt, dtype=np.int32)
-        tokens.flags.writeable = False
+        array_tokens: np.ndarray[tuple[int], np.dtype[np.int32]] = np.asarray(
+            prompt, dtype=np.int32
+        )
+        array_tokens.setflags(write=False)
+        tokens = array_tokens
     worker = make_native_v2_worker(tokens, cached)
     monkeypatch.setenv("VLLM_MOE_SKIP_PADDING", "1")
     hooks = CudaStageHooksV2(worker)

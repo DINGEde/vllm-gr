@@ -201,7 +201,7 @@ def test_recall_graph_gate_requires_every_b4_batch_to_replay() -> None:
     with pytest.raises(RuntimeError, match="expected 2 replays"):
         graph_delta(before, after, 2)
 
-    v2 = {
+    v2: dict[str, Any] = {
         "runner": "CudaGRModelRunnerV2",
         "prefill_graph_captured_shapes": [(4, 16)],
         "prefill_graph_captured_buckets": [16],

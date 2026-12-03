@@ -4,9 +4,11 @@
 """Array wire, native state, and native Prefill token ownership."""
 
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 from vllm import SamplingParams
 from vllm.v1.engine import EngineCoreRequest
 
@@ -16,7 +18,7 @@ from vllm_gr.v1.beam.batch_contracts import (
 )
 
 
-def native(tokens):
+def native(tokens: list[int] | NDArray[np.integer[Any]]) -> EngineCoreRequest:
     return EngineCoreRequest(
         request_id="id",
         prompt_token_ids=tokens,

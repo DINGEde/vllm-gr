@@ -4,6 +4,7 @@
 
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import torch
@@ -22,9 +23,9 @@ from vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 import CudaStageHooksV2
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 
 
-@pytest.mark.l2
-@pytest.mark.parametrize("block_size", [16, 64])
-@torch.inference_mode()
+@pytest.mark.l2  # type: ignore[misc]
+@pytest.mark.parametrize("block_size", [16, 64])  # type: ignore[misc]
+@torch.inference_mode()  # type: ignore[misc]
 def test_reuse_refreshes_current_tokens_blocks_and_preserves_previous_logits_indices(
     block_size: int,
 ) -> None:
@@ -62,7 +63,7 @@ def test_reuse_refreshes_current_tokens_blocks_and_preserves_previous_logits_ind
             )
         }
 
-        def run_prefill(runner, scheduled):
+        def run_prefill(runner: Any, scheduled: SchedulerOutput) -> None:
             desc = BatchExecutionDescriptor(CUDAGraphMode.FULL, padded_tokens, 1)
             state, _ = runner.gather_batch_req_state(scheduled, dummy_run=False)
             batch = runner.prepare_inputs(scheduled, state, desc, num_active_loras=0)

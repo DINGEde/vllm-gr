@@ -8,7 +8,7 @@ import asyncio
 import gc
 import weakref
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Never
 
 import pytest
 
@@ -284,8 +284,8 @@ def test_async_beam_queue_admission_counts_all_members(monkeypatch: pytest.Monke
         assert processor.get_num_unfinished_requests() == 2
         assert processor.get_num_queued_tokens() == 5
 
-        class NoScan(dict):
-            def values(self):
+        class NoScan(dict[str, object]):
+            def values(self) -> Never:
                 raise AssertionError("unfinished request count scanned native states")
 
         with monkeypatch.context() as patch:
