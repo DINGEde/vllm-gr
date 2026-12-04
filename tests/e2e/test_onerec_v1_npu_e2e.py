@@ -642,7 +642,9 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
             _assert_batch_equal(eager_large_outputs[batch_size], outputs, f"eager B={batch_size}")
         after_large = _run_case(llm, tokenizer, comparison_prompts[:1], legal, steps=3)
         _assert_batch_equal(before_large, after_large, "B=1 after B=5 and B=8")
+        print("NPU large batches: B=5 and B=8 match eager, B=1 remains stable", flush=True)
         # Short SIDs cannot traverse the enabled three-layer constraint table.
+        stats = llm.collective_rpc("get_gr_beam_graph_runtime_stats")[0]
         for steps in (1, 2):
             with pytest.raises(
                 BeamSearchRequestError, match="must equal constraint_table_v1 depth"
