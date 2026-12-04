@@ -400,6 +400,8 @@ def test_benchmark_server_command_uses_canonical_attention_backend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
     import huggingface_hub.constants
+    import torch
+    from vllm.config.compilation import CompilationConfig, CUDAGraphMode
     from vllm.engine.arg_utils import EngineArgs
     from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
@@ -449,8 +451,8 @@ def test_benchmark_server_command_uses_canonical_attention_backend(
             max_num_batched_tokens=8192,
         ),
         cache_config=SimpleNamespace(block_size=16, user_specified_block_size=False),
-        model_config=SimpleNamespace(is_hybrid=False),
-        use_v2_model_runner=False,
+        model_config=SimpleNamespace(is_hybrid=False, dtype=torch.float16, enforce_eager=False),
+        compilation_config=CompilationConfig(cudagraph_mode=CUDAGraphMode.NONE),
     )
     monkeypatch.setattr(arg_utils_gr, "origin_create_engine_config", lambda *a: config)
     monkeypatch.setattr(arg_utils_gr, "get_current_gr_platform", lambda: test_platform(device))

@@ -15,7 +15,6 @@ pytestmark = [pytest.mark.cpu_test, pytest.mark.l1]
 def test_ascend_subclass_preserves_initialization_order_and_native_class() -> None:
     code = """
 import importlib
-import logging
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -40,9 +39,6 @@ class NativeWorker:
 native = ModuleType("vllm_ascend.worker.worker")
 native.NPUWorker = NativeWorker
 sys.modules[native.__name__] = native
-logger_module = ModuleType("vllm.logger")
-logger_module.init_logger = logging.getLogger
-sys.modules[logger_module.__name__] = logger_module
 hot_update = ModuleType("vllm_gr.v1.worker.hot_update")
 hot_update.reload_trie = None
 sys.modules[hot_update.__name__] = hot_update
@@ -59,6 +55,8 @@ beam = SimpleNamespace(beam_max_width=32, attention_backend=None)
 ordinary = SimpleNamespace(beam_max_width=None, attention_backend=None)
 with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
            side_effect=lambda: events.append("filter")), \\
+     patch("vllm_gr.platforms.install_gr_platform_on_worker",
+           side_effect=lambda cfg: events.append("install_platform")), \\
      patch.object(worker_module.GRConfig, "from_vllm_config", return_value=beam) as config:
     worker = worker_module.AscendGRWorker()
     worker.init_device()
@@ -67,7 +65,7 @@ with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
     assert worker.determine_available_memory() == 896
     worker.cache_config.kv_cache_memory_bytes = 1024
     assert worker.determine_available_memory() == 1024
-    assert events == ["filter", "native_init", "native_device", "native_workspace",
+    assert events == ["filter", "native_init", "install_platform", "native_device", "native_workspace",
                       "native_runner", "gr_bind", "native_memory", "native_memory"], events
     events.clear()
     config.return_value = ordinary

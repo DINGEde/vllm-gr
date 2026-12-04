@@ -84,8 +84,10 @@ def _assert_exact_prefill(prefill: dict[str, Any], label: str) -> None:
     assert prefill["attention"]["seq_lens"] == [128, 128], label
     replay = prefill["gr_prefill_replay_delta"]
     if prefill["enforce_eager"]:
+        assert prefill["runtime_mode"] == "NONE", label
         assert not replay, label
     else:
+        assert prefill["runtime_mode"] == "FULL", label
         assert replay == {"256": 1}, f"{label}: expected exact Prefill replay, got {replay}"
     print(f"NPU exact Prefill: {label}; actual=256; bucket=256; replay={replay}", flush=True)
 
