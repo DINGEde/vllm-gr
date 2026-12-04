@@ -268,17 +268,20 @@ construction. Worker startup also refreshes the filter's native bindings.
 
 Scope: `backend`; backend ID: `ascend`
 
-Owner: `vllm_gr/v1/worker/npu/kv_layout_patch.py`
+Owner: `vllm_gr/v1/worker/npu/v2/kv_cache.py`
 
-Installer: `vllm_gr.v1.worker.npu.kv_layout_patch.apply_npu_contiguous_kv_cache_patch`
+Installer: `vllm_gr.v1.worker.npu.v2.kv_cache.install_beam_kv_allocation_policy`
+
+`AscendGRModelRunner.initialize_kv_cache` installs the policy before the
+vendor V2 runner allocates its Beam KV cache. The policy wraps
+`vllm_ascend.worker.v2.attn_utils.requires_contiguous_pa_kv_cache`.
 
 Risk: `high`; process roles: `npu_worker`
 
-The [NPU cache layout patch](../../vllm_gr/v1/worker/npu/kv_layout_patch.py)
-lets eligible Ascend xllm Beam layers request contiguous prefix K/V at native
-allocation. Attention row selection is a separate reader (`select_beam_rows`)
-that checks layout, strides and format before using the paged block table.
-An unsuitable layout keeps the gather path.
+The [V2 cache policy](../../vllm_gr/v1/worker/npu/v2/kv_cache.py) selects the
+vendor's separate paged K/V allocation for GR Beam layers and preserves the
+native allocation decision for other layers. Graph capture reserves private
+padding pages and checks the padded KV length against the capture capacity.
 
 ## Retired patches
 

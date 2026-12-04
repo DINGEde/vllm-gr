@@ -76,7 +76,7 @@ def test_npu_integration_lazily_returns_platform_modules(
         imported.append(name)
         return {
             "vllm_gr.v1.worker.npu.npu_model_runner_patch": npu_runner,
-            "vllm_gr.v1.attention.backends.beam_attn_npu": npu_attention,
+            "vllm_gr.v1.worker.npu.v2.ops.cascade": npu_attention,
         }[name]
 
     monkeypatch.setattr(f"{AscendGRPlatform.__module__}.import_module", import_module)
@@ -84,7 +84,7 @@ def test_npu_integration_lazily_returns_platform_modules(
     assert npu.get_gr_worker_cls() == "vllm_gr.v1.worker.npu.worker.AscendGRWorker"
     assert npu.get_attention_execution() is npu_attention
     assert imported == [
-        "vllm_gr.v1.attention.backends.beam_attn_npu",
+        "vllm_gr.v1.worker.npu.v2.ops.cascade",
     ]
 
 
@@ -101,7 +101,7 @@ def test_ascend_binding_uses_resolved_decode_implementation(
         lambda path: SimpleNamespace(is_available=lambda: True, __name__=path),
     )
     selected = npu.get_attention_execution()
-    assert selected.__name__.endswith("npu_xllm" if mode == "xllm" else "attn_npu")
+    assert selected.__name__.endswith("ops.xattention" if mode == "xllm" else "ops.cascade")
 
 
 def test_cuda_runtime_patch_is_noop() -> None:

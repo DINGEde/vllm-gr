@@ -159,6 +159,28 @@ def test_versioned_table_reload_switches_without_prepare_or_publish() -> None:
 
 
 @pytest.mark.l1
+def test_reload_prepares_before_publication_and_retires_after_lease() -> None:
+    old, rejected, new = _backend(), _backend(), _backend()
+    prepare = Mock(side_effect=[MemoryError("prewarm"), None])
+    table = VersionedConstraintTable(
+        old, loader=Mock(side_effect=[rejected, new]), retention_seconds=0, before_publish=prepare
+    )
+    version, pinned = table.acquire()
+    assert pinned is old
+    with pytest.raises(MemoryError, match="prewarm"):
+        table.reload("next", "v2")
+    rejected.close.assert_called_once()
+    assert table.current == version
+    assert table.reload("next", "v2") is new
+    assert table.get(version) is old
+    old.close.assert_not_called()
+    table.release(version)
+    old.close.assert_called_once()
+    assert table.get() is new
+    table.close()
+
+
+@pytest.mark.l1
 def test_production_routes_forward_arguments_and_map_errors() -> None:
     calls: list[tuple[str, tuple[Any, ...]]] = []
 

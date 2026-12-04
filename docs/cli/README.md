@@ -50,10 +50,6 @@ Commands without `--gr` use the native vLLM CLI.
 
 ## Help, versions, and diagnostics
 
-GR commands use the shared [ModelRunner defaults](../configuration/README.md#modelrunner-selection).
-On Ascend NPU, remove any inherited V2 override or explicitly set
-`VLLM_USE_V2_MODEL_RUNNER=0` before running the serve help commands.
-
 ```bash
 vllm --help                                      # Native command list
 vllm --version                                   # Native vLLM version

@@ -142,9 +142,9 @@ integration's worker-decision default before that validation.
 
 ## ModelRunner selection
 
-vLLM 0.34.0 uses [ModelRunner V2](../design/module/model_runner_v2.md) on CUDA.
-The example and CLI use the same runner. Remove the legacy
-`VLLM_USE_V2_MODEL_RUNNER` override from CUDA launch scripts.
+The Python and CLI entry points use [CUDA ModelRunner V2](../design/module/model_runner_v2.md)
+on CUDA and the vendor ModelRunner V2 on Ascend with vLLM-Ascend 0.34.0rc1.
+Remove the legacy `VLLM_USE_V2_MODEL_RUNNER` override from launch scripts.
 
 ## Beam settings
 
@@ -238,7 +238,7 @@ gr:
 ```
 
 Use the checkpoint's SID prompt, including its SID-begin marker when required.
-This option is disabled by default and requires Ascend ModelRunner V1,
+This option is disabled by default and requires the Ascend GR runner,
 worker decisions, `gr.constraint_mode: none`, and `gr.max_decode_steps <= 3`.
 The tokenizer must define
 the `<s_a_N>`, `<s_b_N>`, and `<s_c_N>` token families.

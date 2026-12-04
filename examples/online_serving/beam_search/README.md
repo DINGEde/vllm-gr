@@ -84,7 +84,7 @@ client flags configure the request. Library defaults can differ.
 
 ## Start the server
 
-CUDA uses ModelRunner V2. For Ascend, use the 0.30 release and the
+CUDA uses ModelRunner V2. For Ascend A2, use the
 [matching vendor stack](../../../docs/getting_started/installation/npu.md).
 
 ```bash

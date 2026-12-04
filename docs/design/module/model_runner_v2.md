@@ -8,7 +8,7 @@ requests; the worker allocates the expanded Decode rows. See
 widths and generation limits; the [constraint-table example](../../configuration/constraint_tables.md#configure-the-engine)
 covers engine setup. See
 [ModelRunner selection](../../configuration/README.md#modelrunner-selection)
-for CUDA defaults, fallback, and explicit overrides.
+for the supported CUDA and Ascend runtimes.
 
 ## Reuse of native vLLM
 

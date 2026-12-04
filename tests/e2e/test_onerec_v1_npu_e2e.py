@@ -27,7 +27,7 @@ from typing import Any, cast
 import pytest
 import torch
 
-from tests.e2e.npu_beam_diagnostics import NPUForwardTrace
+from tests.e2e.npu_beam_diagnostics import NPUV2BeamTrace
 
 try:
     import torch_npu  # noqa: F401
@@ -38,13 +38,6 @@ if not hasattr(torch, "npu") or not torch.npu.is_available():
     pytest.skip("Ascend NPU is unavailable", allow_module_level=True)
 
 from tests.helpers.paths import REPO_ROOT, TESTS_DIR
-from vllm_gr.ops.npu import beam_ops
-
-if not beam_ops.is_available():
-    pytest.skip(
-        f"xllm Beam operators are unavailable: {beam_ops.unavailable_reason()}",
-        allow_module_level=True,
-    )
 
 pytestmark = pytest.mark.npu_test
 
@@ -91,11 +84,8 @@ def _assert_exact_prefill(prefill: dict[str, Any], label: str) -> None:
     assert prefill["attention"]["seq_lens"] == [128, 128], label
     replay = prefill["gr_prefill_replay_delta"]
     if prefill["enforce_eager"]:
-        assert prefill["compilation_mode"] == "NONE" and not replay, label
+        assert not replay, label
     else:
-        assert prefill["compilation_mode"] == "VLLM_COMPILE", label
-        assert prefill["skip_compiled"] is False, label
-        # The outer runner's runtime mode alone does not prove GR Prefill replay.
         assert replay == {"256": 1}, f"{label}: expected exact Prefill replay, got {replay}"
     print(f"NPU exact Prefill: {label}; actual=256; bucket=256; replay={replay}", flush=True)
 
@@ -215,7 +205,7 @@ def _run_case(
     assert not llm.llm_engine.has_unfinished_requests()
     assert llm.reset_prefix_cache(), "NPU session retained scheduler resources"
     print(
-        f"NPU V1 E2E: B={len(prompts)}, N={steps}, W={_BEAM_WIDTH}, passed",
+        f"NPU V2 E2E: B={len(prompts)}, N={steps}, W={_BEAM_WIDTH}, passed",
         flush=True,
     )
     return outputs
@@ -248,7 +238,7 @@ def _print_comparison(
         default=0.0,
     )
     print(
-        f"NPU V1 diagnostic: {label}; prompt_length={prompt_length}; "
+        f"NPU V2 diagnostic: {label}; prompt_length={prompt_length}; "
         f"ordered_equal={reference_tokens == candidate_tokens}; "
         f"set_equal={set(reference_tokens) == set(candidate_tokens)}; "
         f"common={len(common)}/{_BEAM_WIDTH}; "
@@ -258,37 +248,37 @@ def _print_comparison(
 
 
 def _graph_context_signature(worker: Any) -> tuple[int, tuple[int, ...]]:
-    """Observe captured storage in the same Worker without changing it."""
-    context = worker.model_runner._gr_npu_graph_context
-    buffers = [
-        context.decode_step_buf,
-        context.decode_step_1based_buf,
-        context.xllm_block_table_buf,
-        context.suffix_k_buf,
-        context.suffix_v_buf,
-        context.decision.sequence,
-        context.decision.beam_scores,
-        context.decision.group_token_num,
-    ]
-    for pool in context.pools:
-        buffers.extend((pool.unshared_key, pool.unshared_value))
-    return id(context), tuple(tensor.data_ptr() for tensor in buffers)
+    """Observe captured V2 graphs and their buffers without changing them."""
+    graph = worker.model_runner._gr_ascend_beam.graph_manager
+    addresses: list[int] = []
+    for key in sorted(graph.decode):
+        entry = graph.decode[key]
+        addresses.extend(
+            (
+                id(entry.graph),
+                entry.ids.data_ptr(),
+                entry.positions.data_ptr(),
+                entry.metadata.block_table.data_ptr(),
+                entry.suffix_bank.storage.data_ptr(),
+            )
+        )
+    return id(graph), tuple(addresses)
 
 
 class OneRecNPUGraphTestWorkerExtension:
     """Observe runner metadata and graph buffer addresses, not model operators."""
 
-    _onerec_trace: NPUForwardTrace | None = None
+    _onerec_trace: NPUV2BeamTrace | None = None
 
     def onerec_npu_graph_context_signature(self) -> tuple[int, tuple[int, ...]]:
         return _graph_context_signature(self)
 
     def onerec_npu_trace_start(self) -> None:
-        from vllm.forward_context import get_forward_context
-
         if getattr(self, "_onerec_trace", None) is not None:
             raise RuntimeError("an NPU forward trace is already active")
-        self._onerec_trace = NPUForwardTrace(getattr(self, "model_runner"), get_forward_context)
+        self._onerec_trace = NPUV2BeamTrace(
+            getattr(self, "model_runner"), capture_prefill_inputs=True
+        )
 
     def onerec_npu_trace_stop(self) -> list[dict[str, Any]]:
         if self._onerec_trace is None:
@@ -388,6 +378,11 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
     }
 
     if graph:
+        from vllm_gr.v1.worker.npu.v2.ops import xattention
+
+        if not xattention.is_available():
+            raise RuntimeError("XAttention operators are required for the Ascend Beam graph test")
+        config["npu_decode_execution"] = "xllm"
         config.update(_graph_test_settings(os.environ))
 
     engine_kwargs: dict[str, Any] = {
@@ -489,15 +484,15 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
             prompt_length=len(staged_prompt),
         )
         print(
-            "NPU V1 E2E: B=1/N=3, duplicate B=2/N=3 and "
+            "NPU V2 E2E: B=1/N=3, duplicate B=2/N=3 and "
             "different-prompt B=2/N=3 functional checks passed",
             flush=True,
         )
 
     if not graph:
         return
-    # Keep native compilation/graph defaults enabled, disabling only Beam
-    # FULL. This is NOT an enforce_eager reference: Decode may be PIECEWISE.
+    # Keep native graph policy and GR Prefill replay enabled while disabling
+    # the GR Decode capture used by the next comparison.
     config.update(beam_graph_enabled=False, decode_graph_batch_size=2)
     with (
         GRLLM(
@@ -526,11 +521,9 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
             == 2
         )
         for event in native_trace:
-            forward = event
-            assert forward["compilation_mode"] == "VLLM_COMPILE"
-            assert forward["enforce_eager"] is False
+            assert event["enforce_eager"] is False
             if event["stage"]:
-                assert forward["runtime_mode"] in ("NONE", "PIECEWISE")
+                assert event["runtime_mode"] == "NONE"
 
     config.update(beam_graph_enabled=True, decode_graph_batch_size=2)
     with (
@@ -642,7 +635,6 @@ def _run_subprocess(tmp_path: Path, *, graph: bool = False) -> None:
     env = dict(os.environ)
     env.update(
         USE_TF="0",
-        VLLM_USE_V2_MODEL_RUNNER="0",
         VLLM_ENABLE_V1_MULTIPROCESSING="1",
         VLLM_WORKER_MULTIPROC_METHOD="spawn",
     )
@@ -656,7 +648,7 @@ def _run_subprocess(tmp_path: Path, *, graph: bool = False) -> None:
         start_new_session=True,
     ) as process:
         try:
-            assert process.wait(timeout=600) == 0, "NPU Beam V1 E2E subprocess failed"
+            assert process.wait(timeout=600) == 0, "NPU Beam V2 E2E subprocess failed"
         finally:
             if process.poll() is None:
                 if os.name == "posix":

@@ -86,7 +86,7 @@ The CUDA examples use ModelRunner V2 with vLLM 0.34.0. See the
 [configuration guide](../docs/configuration/README.md#modelrunner-selection)
 and [Prefill capture guide](../docs/design/feature/cuda_prefill_graph.md#configuration).
 The [Ascend guide](../docs/getting_started/installation/npu.md) covers the
-0.30 vendor stack.
+vLLM-Ascend 0.34.0rc1 vendor stack.
 
 ## Measure performance
 
