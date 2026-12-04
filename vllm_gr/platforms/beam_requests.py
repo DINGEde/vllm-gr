@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from vllm_gr.config import GRConfig
 from vllm_gr.config.models import (
+    SUPPORTED_BEAM_BATCH_SIZES,
     ConstraintMode,
     configured_constraint_mode,
     runtime_constraint_table,
@@ -73,6 +74,11 @@ def active_sequence_limit(scheduler_config: Any, *, default: int) -> int:
     if active is not None:
         return active
     return getattr(scheduler_config, "max_num_seqs", default)
+
+
+def beam_execution_batch_limit(scheduler_config: Any) -> int:
+    protocol_limit = max(SUPPORTED_BEAM_BATCH_SIZES)
+    return min(protocol_limit, active_sequence_limit(scheduler_config, default=protocol_limit))
 
 
 def decode_batch_capacity(config: Any, beam_width: int) -> int | None:

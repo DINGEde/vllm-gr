@@ -498,6 +498,7 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
                     f"eager-reference-n3-row-{row}" for row in range(len(comparison_prompts))
                 ],
             )
+            _run_case(llm, tokenizer, large_batch_prompts, legal, steps=3)
         _print_comparison(
             isolated,
             batched_outputs[0],

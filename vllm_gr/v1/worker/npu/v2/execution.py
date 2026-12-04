@@ -10,8 +10,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from vllm_gr.config import SUPPORTED_BEAM_BATCH_SIZES
-from vllm_gr.platforms.beam_requests import active_sequence_limit
+from vllm_gr.platforms.beam_requests import beam_execution_batch_limit
 from vllm_gr.v1.attention.backends.ascend_v2 import (
     AscendAttentionMetadata,
     BeamDecodeMetadata,
@@ -82,8 +81,7 @@ class AscendBeamRuntime:
             "bsnd_capture_specs": deployment.npu_bsnd_capture_specs,
         }
         scheduler = self.vllm_config.scheduler_config
-        protocol_limit = max(SUPPORTED_BEAM_BATCH_SIZES)
-        batch = min(protocol_limit, active_sequence_limit(scheduler, default=protocol_limit))
+        batch = beam_execution_batch_limit(scheduler)
         width = gr.beam_max_width
         rows = min(batch * width, scheduler.max_num_batched_tokens)
         table = runtime_constraint_table(gr)

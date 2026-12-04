@@ -204,7 +204,10 @@ and [token budgets](#batch-sizes-and-token-budgets) apply.
 
 Use a unimodal recommendation decoder with a uniform layer layout. Run in
 FP16 or BF16 with asynchronous scheduling and TP/PP/DP/DCP/PCP all equal to
-one. The logical Beam batch size is 1 through 8.
+one. The logical Beam batch size is 1 through 8, subject to
+`max-num-active-seqs` when set. With `VLLM_ENABLE_STARTUP_PLAN=1`, Ascend GR
+keys its automatic KV budget by the effective Beam batch limit and the GR
+memory budget version. Changing that limit triggers new profiling.
 
 ### Full-vocabulary generation
 

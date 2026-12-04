@@ -10,7 +10,7 @@ import torch
 from vllm_gr.config import GRConfig
 from vllm_gr.config.models import DeploymentOptions
 
-pytestmark = [pytest.mark.l1, pytest.mark.npu_test]
+pytestmark = [pytest.mark.l2, pytest.mark.npu_test]
 
 
 @pytest.mark.parametrize(

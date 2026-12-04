@@ -17,7 +17,9 @@ sets its order by numeric priority, arrival time and request ID. Lower
 priority values are selected first. While a batch owns execution, the native
 scheduler can see and schedule only that batch's members: ordinary requests
 are held back, and any allocation outside the owner raises. Up to two stages
-of the owning batch can await acknowledgement.
+of the owning batch can await acknowledgement. The scheduler selects waiting
+batches when unpaused and can reconsider its selection until the first stage
+is issued.
 
 ### Native request accounting
 

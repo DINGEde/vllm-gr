@@ -23,7 +23,10 @@ events = []
 class NativeWorker:
     def __init__(self):
         events.append("native_init")
-        self.vllm_config = object()
+        self.vllm_config = SimpleNamespace(
+            scheduler_config=SimpleNamespace(max_num_seqs=8, max_num_active_seqs=1),
+            additional_config={},
+        )
         self.cache_config = SimpleNamespace(kv_cache_memory_bytes=None)
     def init_device(self):
         events.append("native_device")
@@ -44,6 +47,9 @@ class NativeWorker:
 native = ModuleType("vllm_ascend.worker.worker")
 native.NPUWorker = NativeWorker
 sys.modules[native.__name__] = native
+vllm = ModuleType("vllm")
+vllm.envs = SimpleNamespace(VLLM_ENABLE_STARTUP_PLAN=True)
+sys.modules["vllm"] = vllm
 logger = ModuleType("vllm.logger")
 logger.init_logger = lambda _: SimpleNamespace(info=lambda *_: None)
 sys.modules[logger.__name__] = logger
@@ -63,6 +69,7 @@ def bind_runner(runner, config):
 fake_runner.bind_beam_runner = bind_runner
 sys.modules[fake_runner.__name__] = fake_runner
 worker_module = importlib.import_module("vllm_gr.v1.worker.npu.worker")
+plan_key = worker_module.ASCEND_KV_PLAN_KEY
 beam = SimpleNamespace(beam_max_width=32, attention_backend=None)
 ordinary = SimpleNamespace(beam_max_width=None, attention_backend=None)
 with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
@@ -74,6 +81,7 @@ with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
     worker.init_device()
     assert type(worker).init_device is NativeWorker.init_device
     assert worker.model_runner.vllm_config is worker.vllm_config
+    assert worker.vllm_config.additional_config[plan_key] == (1, 1)
     assert worker.determine_available_memory() == 320
     assert worker.compile_or_warm_up_model() == 352
     assert worker.model_runner.model_memory_usage == 256
@@ -84,10 +92,18 @@ with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
                       "native_runner", "gr_bind", "native_memory", "native_warmup",
                       "native_memory", "native_warmup"], events
     events.clear()
+    larger = worker_module.AscendGRWorker()
+    larger.vllm_config.scheduler_config.max_num_active_seqs = 8
+    larger.init_device()
+    assert larger.vllm_config.additional_config[plan_key] == (1, 8)
+    events.clear()
     config.return_value = ordinary
-    worker.init_device()
-    assert not hasattr(worker.model_runner, "_gr_ascend_beam")
-    assert events == ["native_device", "native_workspace", "native_runner"], events
+    standard = worker_module.AscendGRWorker()
+    standard.init_device()
+    assert not hasattr(standard.model_runner, "_gr_ascend_beam")
+    assert plan_key not in standard.vllm_config.additional_config
+    assert events == ["filter", "native_init", "install_platform", "native_device",
+                      "native_workspace", "native_runner"], events
 """
     result = subprocess.run(
         [sys.executable, "-c", code],

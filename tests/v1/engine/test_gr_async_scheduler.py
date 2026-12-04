@@ -89,6 +89,12 @@ def _scheduler_output() -> SimpleNamespace:
     return SimpleNamespace(num_scheduled_tokens={"session-0": 1})
 
 
+def _add_scheduled_session(scheduler, request):
+    session = add_gr_session(scheduler, request)
+    assert _admit_owner(scheduler) is session
+    return session
+
+
 @pytest.mark.parametrize(
     "call_style", ["default", "positional_false", "positional_true", "keyword_true"]
 )
@@ -196,7 +202,7 @@ def test_caller_formed_batch_is_one_ordered_scheduler_session() -> None:
         num_computed_tokens=2,
     )
 
-    session = add_gr_session(scheduler, request)
+    session = _add_scheduled_session(scheduler, request)
     output = SimpleNamespace(num_scheduled_tokens={"session-0": 3, "session-0:1": 2})
     metadata = attach_gr_stage_metadata(scheduler, output, session)
 
@@ -237,6 +243,13 @@ def test_waiting_sessions_follow_scheduler_policy(policy: str, expected_order: l
         return add_gr_session(scheduler, new_batch)
 
     active = enqueue("active", 0, 1.0)
+    native = scheduler.requests.pop("session-0")
+    native.request_id = "active"
+    scheduler.requests["active"] = native
+    assert _admit_owner(scheduler) is active
+    assert attach_gr_stage_metadata(
+        scheduler, SimpleNamespace(num_scheduled_tokens={"active": 3}), active
+    )
     waiting = (
         enqueue("older-low", 10, 2.0),
         enqueue("later-high", -10, 4.0),
@@ -284,7 +297,7 @@ def test_caller_formed_batch_publishes_kv_blocks_in_member_order(
         enable_caching=False,
         watermark_blocks=0,
     )
-    session = add_gr_session(scheduler, make_multi_batch_request())
+    session = _add_scheduled_session(scheduler, make_multi_batch_request())
     output = SimpleNamespace(num_scheduled_tokens={"session-0": 3, "session-0:1": 2})
 
     metadata = attach_gr_stage_metadata(scheduler, output, session)
@@ -323,7 +336,7 @@ def test_caller_formed_batch_rejects_partial_native_schedule() -> None:
         num_prompt_tokens=2,
         num_computed_tokens=2,
     )
-    session = add_gr_session(scheduler, request)
+    session = _add_scheduled_session(scheduler, request)
 
     with pytest.raises(RuntimeError, match="split an atomic GR batch stage"):
         attach_gr_stage_metadata(scheduler, _scheduler_output(), session)
@@ -331,7 +344,7 @@ def test_caller_formed_batch_rejects_partial_native_schedule() -> None:
 
 def test_session_rejects_native_chunked_prefill() -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     scheduler.requests[session.session_id].is_prefill_chunk = True
 
     with pytest.raises(RuntimeError, match="cannot schedule partial Prefill"):
@@ -349,7 +362,7 @@ def _failure_result(batch_id: str = "session-0") -> BeamBatchResult:
 
 def test_prefill_decode_lookahead_uses_device_dependency_without_cpu_update() -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     native_request = scheduler.requests[session.session_id]
 
     native_request.num_output_placeholders = 1
@@ -398,7 +411,7 @@ def test_prefill_decode_lookahead_uses_device_dependency_without_cpu_update() ->
 
 def test_early_finish_stops_issue_and_drains_already_queued_stage() -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     native_request = scheduler.requests[session.session_id]
     outputs = []
     for placeholders in (1, 2):
@@ -546,7 +559,7 @@ def test_unexpected_native_termination_drains_before_delivering_failure() -> Non
     scheduler = NativeScheduler()
     request = make_batch_request()
     request.items[0].request.client_index = 0
-    session = add_gr_session(scheduler, request)
+    session = _add_scheduled_session(scheduler, request)
     outputs = []
     for placeholders in (1, 2):
         scheduler.requests[session.session_id].num_output_placeholders = placeholders
@@ -607,7 +620,7 @@ def test_unexpected_native_termination_drains_before_delivering_failure() -> Non
 
 def test_partial_prefill_rejected_before_dispatch_or_worker_allocation() -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     scheduler.requests[session.session_id].is_prefill_chunk = True
     with pytest.raises(RuntimeError, match="partial Prefill"):
         attach_gr_stage_metadata(scheduler, _scheduler_output(), session)
@@ -618,7 +631,7 @@ def test_partial_prefill_rejected_before_dispatch_or_worker_allocation() -> None
 
 def test_recompute_is_rejected_after_beam_initialization() -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     native_request = scheduler.requests[session.session_id]
 
     native_request.num_output_placeholders = 1
@@ -948,7 +961,7 @@ def test_async_dp_submit_starts_stats_task_before_first_request() -> None:
 
 def test_active_prefill_validates_worker_receipt_identity() -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     scheduled = _scheduler_output()
     metadata = attach_gr_stage_metadata(scheduler, scheduled, session)
     assert metadata is not None
@@ -974,7 +987,7 @@ def test_active_prefill_validates_worker_receipt_identity() -> None:
 @pytest.mark.parametrize("has_mapping", [False, True])
 def test_missing_worker_receipt_fails_without_confirming_tokens(has_mapping: bool) -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     scheduled = _scheduler_output()
     metadata = attach_gr_stage_metadata(scheduler, scheduled, session)
     assert metadata is not None
@@ -994,7 +1007,7 @@ def test_missing_worker_receipt_fails_without_confirming_tokens(has_mapping: boo
 
 def test_active_prefill_rejects_missing_token_without_terminal() -> None:
     scheduler = _scheduler()
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     scheduled = _scheduler_output()
     metadata = attach_gr_stage_metadata(scheduler, scheduled, session)
     assert metadata is not None
@@ -1041,7 +1054,7 @@ def test_native_kv_dispatch_lease_survives_abort_until_receipt() -> None:
         enable_caching=False,
         watermark_blocks=0,
     )
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     scheduled = _scheduler_output()
     metadata = attach_gr_stage_metadata(scheduler, scheduled, session)
     assert block.ref_cnt == 2
@@ -1120,7 +1133,7 @@ def test_dispatch_lease_preserves_native_eviction_order(
         enable_caching=False,
         watermark_blocks=0,
     )
-    session = add_gr_session(scheduler, make_batch_request())
+    session = _add_scheduled_session(scheduler, make_batch_request())
     scheduled = []
     for _ in range(num_leases):
         output = _scheduler_output()

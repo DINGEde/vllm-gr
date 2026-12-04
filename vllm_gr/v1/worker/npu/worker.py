@@ -4,15 +4,19 @@
 
 from contextlib import contextmanager
 
+from vllm import envs
 from vllm.logger import init_logger
 from vllm_ascend.worker.worker import NPUWorker
 
 from vllm_gr.config import GRAttentionBackend, GRConfig
+from vllm_gr.config.parser import ASCEND_KV_PLAN_KEY
+from vllm_gr.platforms.beam_requests import beam_execution_batch_limit
 from vllm_gr.v1.worker.gr_context import get_beam_graph_runtime_stats
 from vllm_gr.v1.worker.gr_gc import freeze_gc_after_warmup
 from vllm_gr.v1.worker.hot_update import reload_trie
 
 logger = init_logger(__name__)
+_KV_BUDGET_VERSION = 1
 
 
 class AscendGRWorker(NPUWorker):
@@ -32,8 +36,18 @@ class AscendGRWorker(NPUWorker):
         install_gr_platform_on_worker(self.vllm_config)
 
     def _make_model_runner(self):
-        runner = super()._make_model_runner()
         gr = GRConfig.from_vllm_config(self.vllm_config)
+        if (
+            gr.beam_max_width is not None
+            and envs.VLLM_ENABLE_STARTUP_PLAN
+            and self.cache_config.kv_cache_memory_bytes is None
+        ):
+            # vLLM fingerprints additional_config but omits the active sequence limit.
+            self.vllm_config.additional_config[ASCEND_KV_PLAN_KEY] = (
+                _KV_BUDGET_VERSION,
+                beam_execution_batch_limit(self.vllm_config.scheduler_config),
+            )
+        runner = super()._make_model_runner()
         if gr.beam_max_width is None and gr.attention_backend is not GRAttentionBackend.CUSTOM:
             return runner
 

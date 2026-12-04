@@ -6,7 +6,7 @@ import pytest
 import torch
 
 
-pytestmark = [pytest.mark.l1, pytest.mark.npu_test]
+pytestmark = [pytest.mark.l2, pytest.mark.npu_test]
 
 
 @pytest.mark.parametrize(

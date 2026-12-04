@@ -105,21 +105,26 @@ def _session_priority_key(session: GRSessionState) -> tuple[int, float, str]:
 
 def _admit_owner(scheduler: Any) -> GRSessionState | None:
     sessions = _sessions(scheduler)
-    owner_id = getattr(scheduler, "_gr_owner", None)
-    if owner_id is not None:
-        return sessions[owner_id]
+    owner = sessions.get(getattr(scheduler, "_gr_owner", None))
+    if owner is not None and (
+        owner.issued_stages or owner.resource_status is not GRResourceStatus.RUNNING
+    ):
+        return owner
     waiting = (
         session
         for session in sessions.values()
-        if session.resource_status is GRResourceStatus.WAITING
+        if session is owner or session.resource_status is GRResourceStatus.WAITING
     )
     config = getattr(scheduler, "scheduler_config", None)
     if getattr(config, "policy", "fcfs") == "priority":
         session = min(waiting, key=_session_priority_key, default=None)
     else:
         session = next(waiting, None)
-    if session is None:
-        return None
+    if session is None or session is owner:
+        return session
+    if owner is not None:
+        owner.resource_status = GRResourceStatus.WAITING
+        owner.owner_generation = 0
     generation = getattr(scheduler, "_gr_owner_generation", 0) + 1
     scheduler._gr_owner_generation = generation
     scheduler._gr_owner = session.session_id
@@ -209,7 +214,11 @@ def _first_prefill_cache_pins(
 @contextmanager
 def gr_admission(scheduler: Any):
     """Gate native selection and reserve the full logical KV extent on first allocation."""
-    owner = _admit_owner(scheduler)
+    # A paused step can drain an owner, but only an unpaused step admits one.
+    if scheduler.pause_state == PauseState.UNPAUSED:
+        owner = _admit_owner(scheduler)
+    else:
+        owner = _sessions(scheduler).get(getattr(scheduler, "_gr_owner", None))
     if owner is None:
         yield
         return
@@ -459,7 +468,6 @@ def _register_gr_session(scheduler: Any, session: GRSessionState) -> None:
     _sessions(scheduler)[session.session_id] = session
     request_sessions = _request_sessions(scheduler)
     request_sessions.update((request_id, session.session_id) for request_id in session.request_ids)
-    _admit_owner(scheduler)
 
 
 def add_gr_session(scheduler: Any, request: BeamBatchRequest) -> GRSessionState:
