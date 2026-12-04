@@ -7,8 +7,8 @@ current_runtime:
   cuda:
     vllm: 0.34.0
   npu:
-    vllm: 0.30.0
-    vllm_ascend: 0.30.0rc2
+    vllm: 0.34.0
+    vllm_ascend: 0.34.0rc1
 patches:
 - id: GR-PATCH-000
   scope: core
@@ -256,15 +256,14 @@ patches:
 - id: GR-PATCH-021
   scope: backend
   backend_id: ascend
-  owner: vllm_gr/v1/worker/npu/kv_layout_patch.py
-  installer: vllm_gr.v1.worker.npu.kv_layout_patch.apply_npu_contiguous_kv_cache_patch
-  activation: AscendGRWorker.init_device before native runner construction; known Ascend 0.30.0rc2 bindings
+  owner: vllm_gr/v1/worker/npu/v2/kv_cache.py
+  installer: vllm_gr.v1.worker.npu.v2.kv_cache.install_beam_kv_allocation_policy
+  activation: AscendGRModelRunner.initialize_kv_cache before native KV allocation when Beam execution is enabled
   validator_or_test:
-  - tests/v1/test_npu_kv_layout.py
-  - tests/platforms/test_ascend_worker.py::test_ascend_subclass_preserves_initialization_order_and_native_class
+  - tests/platforms/test_ascend_worker.py::test_ascend_v2_kv_policy_requests_contiguous_pages_for_beam_only
   process_roles:
   - npu_worker
-  target: vllm_ascend.attention.utils.requires_contiguous_pa_kv_cache and its model_runner_v1 import binding
+  target: vllm_ascend.worker.v2.attn_utils.requires_contiguous_pa_kv_cache
   risk: high
   contract: npu-contiguous-prefix-kv-allocation
   removal_condition: Ascend exposes a backend contiguous-KV capability covering GR xllm without a native policy

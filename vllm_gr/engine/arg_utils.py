@@ -102,6 +102,14 @@ def create_engine_config(self, usage_context=None, headless=False):
         and requested_backend_name.upper() == "CUSTOM"
     ):
         backend = GRAttentionBackend.CUSTOM
+    if (
+        service.backend_id == "ascend"
+        and effective_gr_config.beam_max_width is not None
+        and backend is None
+    ):
+        # Native Ascend attention cannot consume our per-beam suffix metadata.
+        # Its GR subclass delegates ordinary requests to the vendor backend.
+        backend = GRAttentionBackend.CUSTOM
     if backend is not None:
         resolved_backend = (
             GRAttentionBackend.CUSTOM if getattr(backend, "name", backend) == "CUSTOM" else None

@@ -169,9 +169,13 @@ Risk: `high`; process roles: `main`, `engine_core`, `worker`
 
 Scope: `backend`; backend ID: `ascend`
 
-Owner: `vllm_gr/v1/worker/npu/kv_layout_patch.py`
+Owner: `vllm_gr/v1/worker/npu/v2/kv_cache.py`
 
-Installer: `vllm_gr.v1.worker.npu.kv_layout_patch.apply_npu_contiguous_kv_cache_patch`
+Installer: `vllm_gr.v1.worker.npu.v2.kv_cache.install_beam_kv_allocation_policy`
+
+`AscendGRModelRunner.initialize_kv_cache` installs the policy before the
+vendor V2 runner allocates its Beam KV cache. The policy wraps
+`vllm_ascend.worker.v2.attn_utils.requires_contiguous_pa_kv_cache`.
 
 Risk: `high`; process roles: `npu_worker`
 

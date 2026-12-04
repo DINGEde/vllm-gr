@@ -6,13 +6,15 @@ matrix to choose settings for your device.
 
 The first release includes CUDA and Ascend inference and experimental gRPC.
 CPU packages support packaging and host checks only.
-The CUDA column applies to vLLM 0.34.0. The Ascend column describes the 0.30 vendor stack.
+Both backends target vLLM 0.34.0. Ascend uses vLLM-Ascend 0.34.0rc1.
+The Ascend feature entries below describe the existing GR paths; prior device
+results cover their recorded vendor runtime.
 
 ## Support matrix
 
 | Feature | CUDA | Ascend NPU | Details |
 | --- | --- | --- | --- |
-| vLLM ModelRunner | ModelRunner V2 for the Python and CLI entry points. | ModelRunner V1 required for Beam search | [ModelRunner selection](../configuration/README.md#modelrunner-selection), [example defaults](../../examples/README.md#choose-a-modelrunner) |
+| vLLM ModelRunner | ModelRunner V2 for the Python and CLI entry points. | Vendor ModelRunner V2 with GR Beam execution | [ModelRunner selection](../configuration/README.md#modelrunner-selection), [example defaults](../../examples/README.md#choose-a-modelrunner) |
 | Catalog-constrained Beam (constraint table) | Supported | Supported | [Configure a constraint table](../configuration/README.md#constraint-table) |
 | Full-vocabulary Beam without a catalog | Supported | Supported, with execution boundaries | [Beam Search on NPU](beam_search_npu.md) |
 | Dynamic Beam widths | Supported | Supported with or without a table. In full-vocabulary mode, candidate and retained widths must match at each step. | [Beam settings](../configuration/README.md#beam-settings), [Ascend execution limits](beam_search_npu.md#supported-execution-boundaries) |

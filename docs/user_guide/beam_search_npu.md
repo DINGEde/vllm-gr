@@ -15,19 +15,17 @@ full output vocabulary. The example uses the Beam API with no catalog artifact.
 
 Prepare the vendor runtime and Beam attention dependencies in the
 [Ascend installation guide](../getting_started/installation/npu.md). Beam
-search on Ascend uses [ModelRunner V1](../configuration/README.md#modelrunner-selection).
+search on Ascend uses the vendor's [ModelRunner V2](../configuration/README.md#modelrunner-selection).
 The full-vocabulary selector uses PyTorch and reuses the Beam attention and
 KV operators from that setup.
 
-From the repository root, select an available device and initialize the matching
-CANN environment before starting Python. For example:
+From the repository root, initialize the matching CANN environment on your
+assigned device before starting Python:
 
 ```bash
 source "${ASCEND_TOOLKIT_HOME}/set_env.sh"
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-export ASCEND_RT_VISIBLE_DEVICES=0
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export VLLM_USE_V2_MODEL_RUNNER=0
 ```
 
 Save the following as `npu_beam.py`, replace the model path, and run it as a
@@ -120,7 +118,7 @@ is not called.
 
 The existing NPU stage projection owns three weight caches and refreshes them
 through the existing weight-update lifecycle. The ordinary generation and
-startup dummy paths retain the full LM head. This option requires ModelRunner V1,
+startup dummy paths retain the full LM head. This option requires
 worker decisions, `gr.constraint_mode: none`, and at most three generated
 tokens. It is disabled by default; CUDA and catalog-based behavior are unchanged.
 
@@ -144,9 +142,9 @@ domain when checking correctness. Catalog membership is not guaranteed.
 ## Supported execution boundaries
 
 - The experimental full-vocabulary NPU path admits one through six generated
-  tokens. Five- and six-token model validation currently covers
-  Qwen3-0.6B-OneRecVocab BF16, B=1/W=128, eight KV heads, head dimension 128,
-  ModelRunner V1, Eager and FULL Decode Graph. This does not establish arbitrary
+  tokens. The five- and six-token measurements from the vLLM 0.30 vendor stack
+  covered Qwen3-0.6B-OneRecVocab BF16, B=1/W=128, eight KV heads, head dimension
+  128, ModelRunner V1, eager execution and FULL Decode Graph. This does not establish arbitrary
   generation horizons or support for all model geometries: native history
   layouts and scratch-buffer capacity still bound further generalization.
   Use this path with
@@ -225,9 +223,8 @@ python -m pytest tests/v1/engine/test_npu_unconstrained_beam.py \
 
 ## Version and validation scope
 
-The current runtime uses vLLM 0.30.0 with vLLM-Ascend 0.30.0rc2. Treat earlier
-functional and performance results as evidence for their recorded environment
-(vLLM 0.22.1 and vLLM-Ascend 0.22.1rc1).
+The target runtime uses vLLM 0.34.0 with vLLM-Ascend 0.34.0rc1. Functional
+and performance results from earlier releases apply to their recorded stacks.
 
 ## Optional XAttention output binding
 

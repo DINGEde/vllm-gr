@@ -79,19 +79,11 @@ selected platform's device-specific request rules before allocating work.
 There is no backend plan, plan fingerprint, service requirement document,
 runner adapter registry or generic stage-binding object.
 
-CUDA's Worker selects `CudaGRModelRunnerV1` or `CudaGRModelRunnerV2` using the
-resolved native `use_v2_model_runner` value. Both inherit their native Runner
-and reuse existing Beam execution helpers. Ascend selects
-`AscendGRModelRunner`, preserving native NPU initialization before Runner
-construction. Ascend GR requires V1. Shared scheduling, protocol, EngineCore,
-constraint formats and CUDA Beam algorithms remain shared.
-
-vLLM 0.30's CUDA `Worker.init_device()` hard-codes its Runner constructors, so
-`CudaGRWorker.init_device()` adapts that pinned method with native distributed,
-allocation and workspace helpers. This version-specific override must be
-reviewed on vLLM upgrades. Ascend exposes `_init_device()`, which the GR Worker
-reuses directly. Neither path mutates a native Worker or ModelRunner class to
-install GR execution methods.
+Both workers use the native 0.34 `_make_model_runner()` factory after device
+initialization. CUDA constructs `CudaGRModelRunnerV2` for GR. Ascend calls the
+vendor factory, then binds the GR Beam execution methods on the resulting runner
+instance when the configuration enables Beam. Native device initialization and
+workspace allocation remain with each platform worker.
 
 Loading a model initializes its canonical constraints and binds the selected
 attention primitives to that model's layers. Failed loads unwind acquired

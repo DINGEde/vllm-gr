@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 
 **
+!tools/npu/build_xllm_binding.py
 !LICENSE
 !NOTICE
 !README.md

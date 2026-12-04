@@ -14,13 +14,17 @@ vllm check-env --gr --npu    # Require the Ascend NPU platform
 
 The command runs the environment check supplied by the selected GR platform.
 `--npu` additionally requires an Ascend native platform, including when an
-installed GR plugin handles it. CUDA requires vLLM 0.34.0. The
-[Ascend 0.30 guide](../getting_started/installation/npu.md) documents the
-earlier vendor stack.
+installed GR plugin handles it. Both platforms require vLLM 0.34.0. The
+[Ascend guide](../getting_started/installation/npu.md) documents the vendor packages.
 
 The Triton check imports the module that Python actually resolves. Installing
 the `triton-ascend` distribution is not sufficient on its own: a standard
 `triton` wheel installs the same top-level package and can overwrite it.
+
+On Atlas A2 the command checks the version of `flash-linear-attention-npu-a2`
+and loads the three GDN operators that vLLM-Ascend imports from
+`fla_npu.ops.ascendc`. It reports the installed wheel version and
+`fla_npu.ops.ascendc: available` when those imports succeed.
 
 ## Output and exit status
 

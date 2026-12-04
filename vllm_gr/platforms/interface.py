@@ -108,6 +108,10 @@ class GRPlatform(Platform):
 
         return check_vllm_runtime()
 
+    def check_cli_environment(self) -> dict[str, str]:
+        """Run explicit diagnostics outside plugin initialization."""
+        return self.check_environment()
+
     def prepare_gr_engine(self) -> int:
         return 0
 
@@ -126,7 +130,8 @@ class GRPlatform(Platform):
             constraint_backend=self.canonical_constraint_backend,
             runner_generation=(
                 "v2"
-                if self.device_type == "cuda" or getattr(config, "use_v2_model_runner", False)
+                if self.device_type in ("cuda", "npu")
+                or getattr(config, "use_v2_model_runner", False)
                 else "v1"
             ),
             local_kv_heads=None,
