@@ -176,7 +176,7 @@ def test_keep_resumes_waiting_beams_in_priority_order(core, monkeypatch, queued_
                 "vllm_gr.v1.core.sched.beam_async_scheduler._first_prefill_cache_pins",
                 lambda *_: None,
             )
-            step(core)
+            assert not core.scheduler.schedule().num_scheduled_tokens
     assert core.pause_scheduler(mode="keep", clear_cache=False) is None
     if queued_at == "paused":
         submit(core, "low", priority=10)
@@ -196,10 +196,12 @@ def test_keep_resumes_waiting_beams_in_priority_order(core, monkeypatch, queued_
 def test_keep_retains_active_state_and_kv_after_in_flight_drain(core, queue_size, in_flight):
     core.scheduler.scheduler_config.policy = "priority"
     active = submit(core, "A")
+    waiting = submit(core, "B") if queue_size == 1 else None
     core.batch_queue_size = queue_size
     core.model_executor.immediate = not in_flight
     step(core)
-    waiting = submit(core, "B", priority=-10)
+    if waiting is None:
+        waiting = submit(core, "B", priority=-10)
     core.model_executor.immediate = False
     # 0.30 retains even a completed Future when the native batch queue has room.
     pending = queue_size > 1

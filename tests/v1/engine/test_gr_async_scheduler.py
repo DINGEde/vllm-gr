@@ -12,6 +12,7 @@ import pytest
 from vllm.v1.core.block_pool import BlockPool
 from vllm.v1.core.kv_cache_manager import KVCacheBlocks
 from vllm.v1.core.kv_cache_utils import BlockHash, make_block_hash_with_group_id
+from vllm.v1.core.sched.interface import PauseState
 from vllm.v1.core.single_type_kv_cache_manager import SingleTypeKVCacheManager
 from vllm.v1.engine import (
     EngineCoreOutput,
@@ -121,6 +122,7 @@ def test_scheduler_patch_processes_subclass_super_chain_once(
             )
             self.cache_config = SimpleNamespace(block_size=16)
             self.requests = {}
+            self.pause_state = PauseState.UNPAUSED
 
         def has_requests(self):
             return False
