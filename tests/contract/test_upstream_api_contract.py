@@ -132,32 +132,24 @@ def test_vllm_ascend_model_runner_patch_contract() -> None:
     if importlib.util.find_spec("vllm_ascend") is None:
         pytest.skip("vllm-ascend is not installed")
 
-    # Import through the worker entry point so vllm-ascend initializes its ops
-    # package before loading model_runner_v1. A direct model_runner_v1 import
-    # can otherwise enter the device_op/ops circular-import path.
-    from vllm_ascend.worker.worker import NPUModelRunner, NPUWorker
+    from vllm_ascend.worker.worker import NPUWorker
+    from vllm_ascend.worker.v2.model_runner import NPUModelRunner
 
+    # The vendor owns device setup and constructs the runner. GR binds the
+    # Beam subclass to that instance and delegates the ordinary request path.
     _assert_parameter_prefix(NPUWorker.init_device, ("self",))
+    _assert_parameter_prefix(NPUWorker._make_model_runner, ("self",))
+    _assert_parameter_prefix(NPUWorker.determine_available_memory, ("self",))
+    _assert_parameter_prefix(NPUModelRunner.load_model, ("self", "load_dummy_weights"))
     _assert_parameter_prefix(
-        NPUModelRunner.execute_model,
-        ("self", "scheduler_output", "intermediate_tensors"),
+        NPUModelRunner.initialize_kv_cache,
+        ("self", "kv_cache_config", "kv_cache_allocation_context"),
     )
+    _assert_parameter_prefix(NPUModelRunner.capture_model, ("self", "profile_only"))
     _assert_parameter_prefix(
-        NPUModelRunner._prepare_inputs,
-        ("self", "scheduler_output", "num_scheduled_tokens"),
+        NPUModelRunner.execute_model, ("self", "scheduler_output", "intermediate_tensors")
     )
-    _assert_parameter_prefix(
-        NPUModelRunner._bookkeeping_sync,
-        (
-            "self",
-            "scheduler_output",
-            "sampler_output",
-            "logits",
-            "hidden_states",
-            "num_scheduled_tokens",
-            "spec_decode_metadata",
-        ),
-    )
+    _assert_parameter_prefix(NPUModelRunner.sample_tokens, ("self", "grammar_output"))
 
 
 pytestmark = pytest.mark.cpu_test
