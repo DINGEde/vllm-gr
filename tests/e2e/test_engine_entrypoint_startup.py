@@ -163,8 +163,15 @@ def _http(address: str, model: Path, log: Path) -> None:
             assert resumed.status_code == 200, resumed.text
         assert submit(3, rows=ROWS[:2]).status_code == 200
 
-    too_many_tokens = submit(3, rows=[[7] * 24, [8] * 24, [9] * 24, [10] * 25])
-    assert too_many_tokens.status_code == 503, too_many_tokens.text
+    # An empty frontend queue admits a request above the backlog threshold.
+    # Each prompt still fits the Prefill budget through the per-prompt fallback.
+    long_batch = [[7] * 24, [8] * 24, [9] * 24, [10] * 25]
+    assert sum(map(len, long_batch)) > PREFIX_CACHE_QUEUE_TOKENS
+    admitted = submit(3, rows=long_batch)
+    assert admitted.status_code == 200, admitted.text
+    admitted_choices = admitted.json()["choices"]
+    assert len(admitted_choices) == len(long_batch) * 4
+    assert [choice["prompt_token_ids"] for choice in admitted_choices[::4]] == long_batch
 
     invalid = submit(4)
     assert invalid.status_code == 400, invalid.text
@@ -268,9 +275,14 @@ def _grpc(address: str, *, prefill_budget_case: bool) -> None:
         batch.requests[1].trie_id = 0
         tokens = batch.requests[-1].tokenized.input_ids
         tokens.append(19)
-        with pytest.raises(grpc.RpcError) as overloaded:
-            stub.GenerateBatch(batch, timeout=90)
-        assert overloaded.value.code() == grpc.StatusCode.UNAVAILABLE
+        # The extra token exceeds the configured queue threshold. With no
+        # current backlog the whole batch is still admitted, like native vLLM.
+        admitted = stub.GenerateBatch(batch, timeout=90)
+        assert admitted.batch_id == batch.batch_id
+        assert [item.request_id for item in admitted.items] == [
+            member.request_id for member in batch.requests
+        ]
+        assert all(list(item.beams.output_offsets) == [0, 3, 6, 9, 12] for item in admitted.items)
         del tokens[-1]
         retried = stub.GenerateBatch(batch, timeout=90)
         assert retried.batch_id == batch.batch_id
