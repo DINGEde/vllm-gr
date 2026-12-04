@@ -63,7 +63,7 @@ def test_vllm_core_patch_contract() -> None:
 
     _assert_parameter_prefix(
         _cached_get_attn_backend,
-        ("backend", "attn_selector_config", "num_heads"),
+        ("backend", "attn_selector_config", "num_heads", "_run_kv_cache_dtype"),
     )
     _assert_parameter_prefix(EngineCore.__init__, ("self", "vllm_config", "executor_class"))
     assert callable(EngineCoreProc.run_engine_core)
@@ -74,27 +74,14 @@ def test_vllm_core_patch_contract() -> None:
 
 
 def test_vllm_gpu_model_runner_patch_contract() -> None:
-    from vllm.v1.worker.gpu_model_runner import GPUModelRunner
+    from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
     _assert_parameter_prefix(
         GPUModelRunner.execute_model,
         ("self", "scheduler_output", "intermediate_tensors"),
     )
-    _assert_parameter_prefix(
-        GPUModelRunner._prepare_inputs,
-        ("self", "scheduler_output", "num_scheduled_tokens"),
-    )
-    _assert_parameter_prefix(
-        GPUModelRunner._bookkeeping_sync,
-        (
-            "self",
-            "scheduler_output",
-            "sampler_output",
-            "logits",
-            "hidden_states",
-            "num_scheduled_tokens",
-        ),
-    )
+    _assert_parameter_prefix(GPUModelRunner.sample_tokens, ("self", "grammar_output"))
+    _assert_parameter_prefix(GPUModelRunner.capture_model, ("self", "profile_only"))
 
 
 def test_vllm_serving_and_client_patch_contract() -> None:

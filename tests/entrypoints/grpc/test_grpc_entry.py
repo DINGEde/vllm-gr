@@ -32,6 +32,7 @@ from vllm_gr.entrypoints.grpc.serving import BeamVllmEngineServicer
 from vllm_gr.v1.beam.batch_contracts import (
     ADMISSION_REJECTED_CODE,
     BEAM_BATCH_PROTOCOL_VERSION,
+    PREFILL_BUDGET_EXCEEDED_CODE,
     BeamBatchFailure,
     BeamBatchOutput,
     BeamBatchResult,
@@ -65,6 +66,8 @@ def engine() -> SimpleNamespace:
             tokenizer=SimpleNamespace(max_token_id=127, truncation_side="left")
         ),
         errored=False,
+        scheduler_config=SimpleNamespace(max_num_queued_reqs=None, max_num_queued_tokens=None),
+        check_admission=Mock(),
     )
 
 
@@ -297,12 +300,22 @@ def test_beam_options_map_to_execution_and_output_contracts(result_width: int | 
 @pytest.mark.parametrize("binary", [False, True])  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
     "tokenizer_max,token_id,accepted",
-    [(63, 127, True), (63, 128, False), (255, 255, True), (255, 256, False), (None, 256, True)],
+    [
+        (63, 127, True),
+        (63, 128, False),
+        (255, 255, True),
+        (255, 256, False),
+        (None, 127, True),
+        (None, 128, False),
+    ],
 )
 def test_vocabulary_validation_matches_native_input_processor(
     binary: bool, tokenizer_max: int | None, token_id: int, accepted: bool
 ) -> None:
+    from functools import partial
+
     from vllm.exceptions import VLLMValidationError
+    from vllm.renderers.base import BaseRenderer
     from vllm.v1.engine.input_processor import InputProcessor
 
     backend = engine()
@@ -312,11 +325,9 @@ def test_vocabulary_validation_matches_native_input_processor(
         else SimpleNamespace(max_token_id=tokenizer_max, truncation_side="left")
     )
     backend.input_processor.tokenizer = tokenizer
-    native = SimpleNamespace(
-        tokenizer=tokenizer,
-        model_config=backend.model_config,
-        _validate_prompt_len=lambda *args: None,
-    )
+    renderer = SimpleNamespace(tokenizer=tokenizer, model_config=backend.model_config)
+    renderer.validate_token_ids = partial(BaseRenderer.validate_token_ids, renderer)
+    native = SimpleNamespace(renderer=renderer, _validate_prompt_len=lambda *args: None)
     request = message(binary=binary)
     request.tokenized.ClearField("input_ids")
     request.tokenized.ClearField("input_ids_i64_le")
@@ -965,7 +976,10 @@ def test_single_generate_keeps_original_response_shape() -> None:
 
 
 @pytest.mark.parametrize("width", [2, 5])  # type: ignore[misc]
-@pytest.mark.parametrize("code", [ADMISSION_REJECTED_CODE, "model_failure"])  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "code",
+    [ADMISSION_REJECTED_CODE, PREFILL_BUDGET_EXCEEDED_CODE, "engine_paused", "model_failure"],
+)
 def test_terminal_failure_status_and_subsequent_valid_request(width: int, code: str) -> None:
     async def run() -> None:
         async with connection() as (stub, backend, submitted, servicer):
@@ -985,11 +999,12 @@ def test_terminal_failure_status_and_subsequent_valid_request(width: int, code: 
             request.beam_search.beam_width = width
             with pytest.raises(grpc.aio.AioRpcError) as caught:
                 await stub.GenerateBatch(pb.BatchGenerateRequest(requests=[request]), timeout=5)
-            expected = (
-                grpc.StatusCode.INVALID_ARGUMENT
-                if code == ADMISSION_REJECTED_CODE
-                else grpc.StatusCode.INTERNAL
-            )
+            expected = {
+                ADMISSION_REJECTED_CODE: grpc.StatusCode.INVALID_ARGUMENT,
+                PREFILL_BUDGET_EXCEEDED_CODE: grpc.StatusCode.INVALID_ARGUMENT,
+                "engine_paused": grpc.StatusCode.UNAVAILABLE,
+                "model_failure": grpc.StatusCode.INTERNAL,
+            }[code]
             assert caught.value.code() == expected
             assert caught.value.details() == "request rejected"
             await asyncio.wait_for(
@@ -1200,9 +1215,10 @@ def test_upstream_startup_keeps_health_reflection_stats_and_cleanup_order(
         backend.check_health = AsyncMock()
         logged = asyncio.Event()
         backend.do_log_stats = AsyncMock(side_effect=logged.set)
+        backend.get_num_unfinished_requests = lambda: 0
         cleanup_done = asyncio.Event()
         shutdown_order: list[bool] = []
-        backend.shutdown = lambda: shutdown_order.append(cleanup_done.is_set())
+        backend.shutdown = lambda **_: shutdown_order.append(cleanup_done.is_set())
         signals = {}
         signals_ready = asyncio.Event()
         listener_stopped = asyncio.Event()
@@ -1231,7 +1247,9 @@ def test_upstream_startup_keeps_health_reflection_stats_and_cleanup_order(
             upstream,
             "AsyncEngineArgs",
             SimpleNamespace(
-                from_cli_args=lambda args: SimpleNamespace(create_engine_config=lambda **kw: None),
+                from_cli_args=lambda args: SimpleNamespace(
+                    create_engine_config=lambda **kw: SimpleNamespace(shutdown_timeout=1)
+                ),
             ),
         )
         monkeypatch.setattr(
@@ -1245,6 +1263,7 @@ def test_upstream_startup_keeps_health_reflection_stats_and_cleanup_order(
         original = {
             name: getattr(upstream, name)
             for name in (
+                "_wait_for_requests",
                 "vllm_engine_pb2",
                 "vllm_engine_pb2_grpc",
                 "VllmEngineServicer",

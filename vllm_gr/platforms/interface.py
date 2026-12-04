@@ -141,7 +141,11 @@ class GRPlatform(Platform):
             max_decode_rows=None,
             retain_candidate_widths=False,
             constraint_backend=self.canonical_constraint_backend,
-            runner_generation="v2" if getattr(config, "use_v2_model_runner", False) else "v1",
+            runner_generation=(
+                "v2"
+                if self.device_type == "cuda" or getattr(config, "use_v2_model_runner", False)
+                else "v1"
+            ),
             local_kv_heads=None,
             head_size=None,
             supports_unconstrained=self.supports_unconstrained,

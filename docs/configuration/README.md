@@ -142,25 +142,9 @@ integration's worker-decision default before that validation.
 
 ## ModelRunner selection
 
-The vLLM ModelRunner executes model work on the device. With
-`VLLM_USE_V2_MODEL_RUNNER` unset, vLLM chooses **ModelRunner V2 on CUDA**
-when the configuration supports it and falls back to **V1** otherwise.
-GR defaults to **ModelRunner V1 on Ascend NPU**. To override the default,
-set the variable before importing vLLM or starting the CLI.
-
-| Runner | Environment setting | Beam deployment |
-| --- | --- | --- |
-| [ModelRunner V2](../design/module/model_runner_v2.md) | `VLLM_USE_V2_MODEL_RUNNER=1` | Explicit selection on CUDA. Unsupported configurations fail startup. |
-| ModelRunner V1 | `VLLM_USE_V2_MODEL_RUNNER=0` | Required on Ascend NPU and available on CUDA |
-
-GR normalizes explicit boolean spellings before native parsing.
-An explicitly empty value is equivalent to `0`. Restart the process after
-changing the selection.
-
-Some logs and tests call the GR execution path "Beam Search V1". That path
-can use either ModelRunner on CUDA within the supported scope. The names
-`constraint_table_v1` and `constraint_table_v2` refer to the
-[catalog artifact layout](constraint_tables.md#build).
+vLLM 0.34.0 uses [ModelRunner V2](../design/module/model_runner_v2.md) on CUDA.
+The example and CLI use the same runner. Remove the legacy
+`VLLM_USE_V2_MODEL_RUNNER` override from CUDA launch scripts.
 
 ## Beam settings
 

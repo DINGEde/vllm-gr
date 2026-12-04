@@ -12,7 +12,7 @@ and vendor runtime you will use.
 
 ## Runtime compatibility
 
-The built-in CUDA and Ascend NPU platforms require **vLLM 0.30.0**. The
+The built-in CUDA platform requires **vLLM 0.34.0**. The
 runtime check compares the public package version and accepts a local build
 suffix. The CUDA install resolves the pinned vLLM package. The Ascend install
 uses vLLM and its companion packages from the vendor image.

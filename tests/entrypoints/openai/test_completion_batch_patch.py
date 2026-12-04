@@ -87,6 +87,7 @@ class _BatchSelf:
         del request
 
     _get_session_id = staticmethod(OpenAIServingCompletion._get_session_id)
+    _get_priority = staticmethod(OpenAIServingCompletion._get_priority)
 
     async def _get_trace_headers(self, headers: Any) -> None:
         del headers
@@ -162,6 +163,7 @@ def make_request() -> Callable[..., Any]:
             "truncate_prompt_tokens": None,
             "request_id": "request-0",
             "session_id": None,
+            "priority": 0,
             "vllm_xargs": None,
             "to_beam_search_params": lambda tokens, _defaults: {"max_tokens": tokens},
         }
@@ -289,13 +291,18 @@ def test_a_list_that_cannot_batch_runs_the_original_handler(
     assert reason in logged_reason
 
 
+@pytest.mark.parametrize("cache_enabled", [False, True])  # type: ignore[misc]
 def test_a_batch_renders_and_submits_once_at_capacity(
     make_serving: Callable[..., _BatchSelf],
     make_request: Callable[..., Any],
     delegate: list[Any],
     logged: Mock,
+    cache_enabled: bool,
 ) -> None:
-    serving = make_serving(max_num_batched_tokens=40)
+    serving = make_serving(max_num_batched_tokens=39 if cache_enabled else 40)
+    serving.engine_client.vllm_config.cache_config = SimpleNamespace(
+        enable_prefix_caching=cache_enabled
+    )
     to_params = Mock(return_value={"max_tokens": 990})
     request = make_request(to_beam_search_params=to_params)
     assert _batch_size(serving, request) == 4
@@ -314,6 +321,54 @@ def test_a_batch_renders_and_submits_once_at_capacity(
         "cmpl-request-0",
         4,
     )
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("outcome", ["cold", "warm", "worker_failed"])  # type: ignore[misc]
+def test_prefix_cache_prefill_budget_fallback_preserves_prompt_order_and_selectors(
+    make_serving: Callable[..., _BatchSelf],
+    make_request: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    from vllm_gr.entrypoints.beam_search.exceptions import BeamSearchEngineError, failure_exception
+    from vllm_gr.entrypoints.openai.beam_search_patch import _COMPLETION_TRIE_IDS
+    from vllm_gr.v1.beam.batch_contracts import PREFILL_BUDGET_EXCEEDED_CODE, BeamBatchFailure
+
+    serving = make_serving(
+        engine_inputs=[0, 1], prompt_lengths={0: 80, 1: 80}, max_num_batched_tokens=128
+    )
+    config = serving.engine_client.vllm_config
+    config.cache_config = SimpleNamespace(enable_prefix_caching=True)
+    config.scheduler_config.max_num_scheduled_tokens = 128
+    request = make_request(prompt=["first", "next"], vllm_xargs={"trie_ids": [2, 1]})
+
+    async def beam_search(**kwargs: Any) -> Any:
+        serving.beam_calls.append(kwargs)
+        if outcome != "warm":
+            code = PREFILL_BUDGET_EXCEEDED_CODE if outcome == "cold" else "worker_failed"
+            raise failure_exception(BeamBatchFailure(code, "Worker result for test", None))
+        for _ in kwargs["prompt"]:
+            yield SimpleNamespace(prompt=None)
+
+    delegated: list[tuple[str, int]] = []
+
+    async def original(_serving: Any, request: Any, _raw_request: Any) -> str:
+        selectors = _COMPLETION_TRIE_IDS.get()
+        assert selectors is not None
+        delegated.extend(zip(request.prompt, selectors, strict=True))
+        return "per-prompt response"
+
+    monkeypatch.setattr(serving, "beam_search", beam_search)
+    monkeypatch.setattr(patch_module, "_original_create_completion", original)
+    if outcome == "worker_failed":
+        with pytest.raises(BeamSearchEngineError):
+            asyncio.run(create_completion_batch_dispatch(serving, request))
+    else:
+        response = asyncio.run(create_completion_batch_dispatch(serving, request))
+        assert response == ("per-prompt response" if outcome == "cold" else "response-for-2")
+    assert [call["trie_ids"] for call in serving.beam_calls] == [[2, 1]]
+    assert delegated == ([("first", 2), ("next", 1)] if outcome == "cold" else [])
 
 
 @pytest.mark.parametrize(

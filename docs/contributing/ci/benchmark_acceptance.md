@@ -32,16 +32,13 @@ and whether the default baseline was used.
 
 ### GPU five-task Recall
 
-The CUDA runner evaluates OneRec-1.7B with ModelRunner V1, batch size 4,
+The CUDA runner evaluates OneRec-1.7B with ModelRunner V2, batch size 4,
 beam width 128, and 1,000 fixed samples per task. Video, ad, label_cond, and
 interactive use SID-to-PID mapping. Product uses SID-to-IID.
 
-V1 in the gate, test and baseline names refers to the native vLLM
-ModelRunner selected with `VLLM_USE_V2_MODEL_RUNNER=0`. The calibrated gate
-uses that runner and batch-four graph replay. This explicit baseline setting
-is separate from the application's automatic runner selection on CUDA. The
-[user guide](../../user_guide/feature_compatibility.md#support-matrix) covers
-the CUDA ModelRunner V2 deployment path.
+The checked-in floors were calibrated with vLLM 0.30 ModelRunner V1.
+The 0.34 gate keeps the five tasks, fixed inputs and floors, and checks
+actual native ModelRunner V2 FULL replay for every batch of four.
 
 CI checks SID Recall@32 for each task against the
 [calibrated baseline](../../../benchmarks/beam_search/recall_baseline_batch4.json).

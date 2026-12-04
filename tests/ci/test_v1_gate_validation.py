@@ -18,6 +18,7 @@ from benchmarks.beam_search.measure_onerec_recall import (
     infer_batch,
     recall_gr_config,
     recall_prefill_buckets,
+    recall_runtime_prefill_buckets,
 )
 from benchmarks.beam_search.recall_diagnostics import (
     effective_attention,
@@ -120,7 +121,7 @@ def test_recall_shell_checks_baseline_before_data(tmp_path: Path, kind: str) -> 
 @pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize("inherited_runner", [None, "0", "1"])  # type: ignore[misc]
 @pytest.mark.parametrize("startup_hook", [False, True])  # type: ignore[misc]
-def test_recall_shell_pins_calibrated_runner(
+def test_recall_shell_drops_legacy_runner_override(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     inherited_runner: str | None,
@@ -196,7 +197,7 @@ def test_recall_shell_pins_calibrated_runner(
         "benchmarks.beam_search.measure_onerec_recall",
         "benchmarks.beam_search.compare_recall_baseline",
     ]
-    assert all(call[1:] == ["0", "0"] for call in invocations[:2])
+    assert all(call[1:] == ["unset", "0"] for call in invocations[:2])
     assert invocations[-1][1] == (inherited_runner or "unset")
 
 
@@ -284,6 +285,26 @@ def test_recall_graph_gate_requires_every_b4_batch_to_replay() -> None:
     with pytest.raises(RuntimeError, match="expected 2 replays"):
         graph_delta(before, after, 2)
 
+    v2 = {
+        "runner": "CudaGRModelRunnerV2",
+        "prefill_graph_captured_shapes": [(4, 16)],
+        "prefill_graph_captured_buckets": [16],
+        "prefill_graph_full_dispatches": 3,
+        "prefill_graph_piecewise_dispatches": 1,
+        "prefill_graph_none_dispatches": 0,
+    }
+    later = {**v2, "prefill_graph_full_dispatches": 5}
+    graph = graph_delta([v2], [later], 2)
+    assert graph["stats_api"] == "native_v2"
+    assert graph["captures"] == [[[16, 4]]]
+    assert graph["dispatches"]["replay:4"] == 2
+    for mode in ("piecewise", "none"):
+        field = f"prefill_graph_{mode}_dispatches"
+        with pytest.raises(RuntimeError, match="zero fallbacks"):
+            graph_delta([v2], [{**later, field: v2[field] + 1}], 2)
+    with pytest.raises(RuntimeError, match="per worker"):
+        graph_delta([v2, v2], [later, v2], 2)
+
 
 @pytest.mark.l1  # type: ignore[misc]
 def test_recall_gr_config_preserves_calibrated_b4_capture(tmp_path: Path) -> None:
@@ -300,6 +321,12 @@ def test_recall_gr_config_preserves_calibrated_b4_capture(tmp_path: Path) -> Non
     token_budget = 22808
     buckets = recall_prefill_buckets(token_budget)
     assert buckets[-2:] == [22528, 23040]
+    assert recall_runtime_prefill_buckets(buckets, token_budget, "0.30.0") == buckets
+    assert recall_runtime_prefill_buckets(buckets, token_budget, "0.34.0+cu130") == [
+        *buckets[:-1],
+        token_budget,
+    ]
+    assert recall_runtime_prefill_buckets([16, 4352], 8192, "0.34.0") == [16, 4352]
     artifact = tmp_path / "catalog.safetensors"
     options = recall_gr_config(
         beam_width=128,

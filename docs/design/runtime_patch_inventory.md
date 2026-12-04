@@ -107,7 +107,8 @@ Risk: `high`; process roles: `api_server`
 The serving frontend adapts native OpenAI-compatible Beam requests to
 grouped sessions. The startup verifier checks the Beam dispatch, Chat and
 Completion sampling bindings and the Completion `vllm_xargs` schema for
-integer lists. An incomplete binding or mismatched schema triggers repair.
+integer lists. It also checks the preflight and both render wrappers used to
+count prompt rows before admission. An incomplete binding or mismatched schema triggers repair.
 See the [HTTP Beam contract](../serving/completions.md).
 
 ### GR-PATCH-005 — EngineArgs Configuration Override
@@ -132,6 +133,10 @@ Scope: `core`; backend ID: `null`
 Owner: `vllm_gr/v1/engine/core_client.py, core_client_patch.py, beam_session_client.py, and output_processor.py`
 
 Installer: `vllm_gr.patch.install_engine_session_hooks`
+
+When frontend queue limits are enabled, `OutputProcessor` counts extra Beam
+members alongside native requests. The finish and abort hooks release their
+queue usage before native admission statistics are published.
 
 Risk: `critical`; process roles: `main`, `api_server`
 
@@ -181,35 +186,6 @@ Scheduling attaches Beam stage and retirement metadata to native scheduler
 outputs. Logical token accounting and outstanding worker receipts must agree
 before the next owner can be admitted.
 
-### GR-PATCH-022 — Prefix-cache hash memoization
-
-Scope: `core`; backend ID: `null`
-
-Owner: `vllm_gr/v1/core/kv_cache_utils.py`
-
-Installer: `vllm_gr.v1.core.kv_cache_utils.apply_kv_hash_memo_patch`
-
-Risk: `high`; process roles: `engine_core`
-
-Bounded per-process memoization avoids hashing identical prefix blocks and
-prompts repeatedly. Reinstallation checks the wrappers and the EngineCore
-binding that constructs the hasher.
-
-### GR-PATCH-011 - CUDA array staging
-
-Scope: `backend`; backend ID: `cuda`
-
-Owner: `vllm_gr/v1/worker/cuda/numpy_staging.py`
-
-Installer: `vllm_gr.v1.worker.cuda.numpy_staging.install_numpy_staging`
-
-`CudaGRWorker` retains native V2 buffer objects and installs bulk NumPy staging.
-The native Worker and Runner execution classes are unchanged; GR execution is
-implemented by subclasses. The staging hook preserves asynchronous transfer
-lifetime and handles received read-only arrays.
-
-Risk: `high`; process roles: `gpu_worker`
-
 ### GR-PATCH-012 - Ascend stage projection updates
 
 Scope: `backend`; backend ID: `ascend`
@@ -232,6 +208,10 @@ Scope: `core`; backend ID: `null`
 Owner: `vllm_gr/v1/worker/sliced_logits_patch.py`
 
 Installer: `vllm_gr.v1.worker.sliced_logits_patch.apply_sliced_logits_patch`
+
+CUDA Beam Prefill and Decode enter the vocabulary window scope for their
+logits projection. Ordinary generation calls the native full-vocabulary
+projection and sampler.
 
 Risk: `medium`; process roles: `worker`
 
@@ -313,3 +293,5 @@ installer and no entry in the checked list above.
 | `GR-PATCH-020` | `vllm.config.ModelConfig.maybe_untie_word_embeddings` | Model-specific tied-embedding compatibility was retired with its deployment recipe |
 
 | `GR-PATCH-002` | `NPUWorker.init_device` | Replaced by direct initialization in the `AscendGRWorker` subclass |
+| `GR-PATCH-011` | NumPy array staging | vLLM 0.34 stages arrays and token buffers natively |
+| `GR-PATCH-022` | Prefix-cache hash memoization | Native 0.34 hash chains keep frontend and EngineCore consistent |

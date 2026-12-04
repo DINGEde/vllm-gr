@@ -79,7 +79,9 @@ def beam_limits(config: Any) -> BeamLimits:
     scheduler = getattr(config, "scheduler_config", None)
     budget = getattr(scheduler, "max_num_batched_tokens", None) if placement == "npu" else None
     backend = placement if placement in ("cuda", "npu") else ("cuda" if placement is None else None)
-    generation = "v2" if getattr(config, "use_v2_model_runner", False) else "v1"
+    generation = (
+        "v2" if backend == "cuda" or getattr(config, "use_v2_model_runner", False) else "v1"
+    )
     heads, size = None, None
     if placement == "npu":
         from vllm_gr.config import GRConfig

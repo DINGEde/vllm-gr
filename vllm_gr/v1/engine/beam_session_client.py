@@ -143,12 +143,38 @@ def release_gr_session_sync(engine: Any, session_id: str) -> None:
 
 
 async def submit_gr_session_async(engine: Any, request: BeamBatchRequest) -> AsyncGRSessionHandle:
+    from vllm.exceptions import MaxQueuedTokensError
     from vllm.v1.engine.exceptions import EngineDeadError
     from vllm.v1.engine.output_processor import RequestOutputCollector
 
+    from vllm_gr.v1.engine.output_processor import add_beam_queue_usage, remove_beam_queue_usage
+
     native_request = request.items[0].request
+    scheduler = engine.scheduler_config
+    count = len(request.items)
+    engine.check_admission(count, native_request.request_id)
     collector = RequestOutputCollector(native_request.sampling_params.output_kind, request.batch_id)
-    engine.output_processor.add_request(native_request, None, queue=collector)
+    tracked = False
+    if scheduler.max_num_queued_reqs is not None or scheduler.max_num_queued_tokens is not None:
+        tokens = sum(len(item.request.prompt_token_ids) for item in request.items)
+        limit = scheduler.max_num_queued_tokens
+        if limit is not None and engine.get_num_queued_tokens() + tokens > limit:
+            engine._record_admission_rejection("max_num_queued_tokens")
+            raise MaxQueuedTokensError()
+        if count > 1:
+            add_beam_queue_usage(
+                engine.output_processor,
+                native_request.request_id,
+                count,
+                tokens - len(native_request.prompt_token_ids),
+            )
+            tracked = True
+    try:
+        engine.output_processor.add_request(native_request, None, queue=collector)
+    except BaseException:
+        if tracked:
+            remove_beam_queue_usage(engine.output_processor, native_request.request_id)
+        raise
     engine._run_output_handler()
     try:
         await engine.engine_core.submit_gr_session_async(request)
@@ -186,6 +212,9 @@ async def release_gr_session_async(engine: Any, session_id: str) -> None:
 
 
 def install_gr_frontend_methods(llm_engine_cls: type[Any], async_llm_cls: type[Any]) -> None:
+    from vllm_gr.v1.engine.output_processor import install_beam_queue_accounting
+
+    install_beam_queue_accounting()
     llm_engine_cls.submit_gr_session = submit_gr_session_sync
     llm_engine_cls.wait_gr_session = wait_gr_session_sync
     llm_engine_cls.abort_gr_session = abort_gr_session_sync
