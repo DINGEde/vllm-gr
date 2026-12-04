@@ -13,6 +13,7 @@ from tests.helpers.paths import REPO_ROOT
 from tools.packaging.apply_gr_cli_patch import apply_cli_patch
 
 
+@pytest.mark.cpu_test
 @pytest.mark.l1
 def test_dispatch_patch_in_nested_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
