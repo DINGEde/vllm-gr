@@ -110,6 +110,7 @@ class GRPlatform(Platform):
     plugin_distribution: str | None = None
     vendor_distribution: str | None = None
     beam_attention_layout: str | None = None
+    beam_attention_backend_path = "vllm_gr.v1.attention.backends.beam_attn.BeamAttentionBackend"
     canonical_constraint_backend = "platform"
     default_use_v2_model_runner: bool | None = None
     default_worker_decision = False
@@ -124,6 +125,10 @@ class GRPlatform(Platform):
         from .compat import check_vllm_runtime
 
         return check_vllm_runtime()
+
+    def check_cli_environment(self) -> dict[str, str]:
+        """Run explicit diagnostics outside plugin initialization."""
+        return self.check_environment()
 
     def prepare_gr_engine(self) -> int:
         return 0
@@ -141,7 +146,12 @@ class GRPlatform(Platform):
             max_decode_rows=None,
             retain_candidate_widths=False,
             constraint_backend=self.canonical_constraint_backend,
-            runner_generation="v2" if getattr(config, "use_v2_model_runner", False) else "v1",
+            runner_generation=(
+                "v2"
+                if self.device_type in ("cuda", "npu")
+                or getattr(config, "use_v2_model_runner", False)
+                else "v1"
+            ),
             local_kv_heads=None,
             head_size=None,
             supports_unconstrained=self.supports_unconstrained,
@@ -170,14 +180,12 @@ class GRPlatform(Platform):
         the duration of model construction. The GR Worker writes the CUSTOM
         field from the engine's GR settings right before building its runner.
         The shared ``AttentionBackendEnum.CUSTOM`` registry slot is never
-        claimed, and the resolved class (not an ``AscendAttentionBackend``
-        subclass) also keeps vllm-ascend's graph manager on the plain replay
-        path.
+        claimed. Each platform supplies the backend compatible with its runner.
         """
         from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
         if selected_backend is AttentionBackendEnum.CUSTOM and _building_gr_attention_engine():
-            return "vllm_gr.v1.attention.backends.beam_attn.BeamAttentionBackend"
+            return cls.beam_attention_backend_path
         return super().get_attn_backend_cls(
             selected_backend, attn_selector_config=attn_selector_config, num_heads=num_heads
         )

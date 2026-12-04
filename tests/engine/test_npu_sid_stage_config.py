@@ -177,7 +177,7 @@ def test_remote_sid_stage_admission_uses_platform_capability(device: str, suppor
             max_decode_rows=None,
             retain_candidate_widths=False,
             constraint_backend="platform",
-            runner_generation="v1",
+            runner_generation="v2",
             local_kv_heads=None,
             head_size=None,
             platform_class="vendor.Platform",

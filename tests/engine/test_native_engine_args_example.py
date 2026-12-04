@@ -93,8 +93,8 @@ def test_grllm_passes_native_plugin_config_to_engine(
     from vllm_gr.entrypoints.llm import GRLLM
 
     class PluginConfig:
-        def compute_hash(self) -> str:
-            return "native-plugin"
+        def compile_factors(self) -> dict[str, object]:
+            return {"plugin": "native-plugin"}
 
     class ConfigCreated(Exception):
         pass
