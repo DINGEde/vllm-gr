@@ -37,6 +37,9 @@ class NativeWorker:
         if self.cache_config.kv_cache_memory_bytes is not None:
             return self.cache_config.kv_cache_memory_bytes
         return (1024 - self.model_runner.model_memory_usage) // 2
+    def compile_or_warm_up_model(self):
+        events.append("native_warmup")
+        return self.model_runner.model_memory_usage
 
 native = ModuleType("vllm_ascend.worker.worker")
 native.NPUWorker = NativeWorker
@@ -51,7 +54,11 @@ fake_runner = ModuleType("vllm_gr.v1.worker.npu.v2.runner")
 def bind_runner(runner, config):
     events.append("gr_bind")
     assert config is beam
-    runner._gr_ascend_beam = SimpleNamespace(reserved_memory_bytes=lambda: 128)
+    runner._gr_ascend_beam = SimpleNamespace(
+        reserved_memory_bytes=lambda include_decode_graph_banks: (
+            128 if include_decode_graph_banks else 96
+        )
+    )
     return runner
 fake_runner.bind_beam_runner = bind_runner
 sys.modules[fake_runner.__name__] = fake_runner
@@ -68,11 +75,14 @@ with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
     assert type(worker).init_device is NativeWorker.init_device
     assert worker.model_runner.vllm_config is worker.vllm_config
     assert worker.determine_available_memory() == 320
+    assert worker.compile_or_warm_up_model() == 352
     assert worker.model_runner.model_memory_usage == 256
     worker.cache_config.kv_cache_memory_bytes = 1024
     assert worker.determine_available_memory() == 1024
+    assert worker.compile_or_warm_up_model() == 256
     assert events == ["filter", "native_init", "install_platform", "native_device", "native_workspace",
-                      "native_runner", "gr_bind", "native_memory", "native_memory"], events
+                      "native_runner", "gr_bind", "native_memory", "native_warmup",
+                      "native_memory", "native_warmup"], events
     events.clear()
     config.return_value = ordinary
     worker.init_device()

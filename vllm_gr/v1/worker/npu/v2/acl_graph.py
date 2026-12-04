@@ -184,9 +184,9 @@ class AscendGraphManager:
         self.captured = False
         self._task_update_error = None
 
-    def reserved_bytes(self, specs):
+    def reserved_bytes(self, specs, *, include_decode_banks: bool = True):
         scratch = self.extra_blocks * sum(spec.page_size_bytes for spec in specs.values())
-        if not self.decode_shapes:
+        if not include_decode_banks or not self.decode_shapes:
             return scratch
         rows = sum(b * w for b, w in self.decode_shapes)
         return scratch + sum(

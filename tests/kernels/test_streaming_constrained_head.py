@@ -195,6 +195,8 @@ def _processor(vocab: int, head_dtype: torch.dtype | None) -> Any:
 
 
 def _worker_model(worker: Any, weight: torch.Tensor, head_dtype: torch.dtype | None = None) -> None:
+    from vllm.model_executor.models.qwen3 import Qwen3ForCausalLM
+
     head = plain_head(weight)
     processor = _processor(weight.shape[0], head_dtype)
     worker.parallel_config = SimpleNamespace(tensor_parallel_size=1, pipeline_parallel_size=1)
@@ -205,6 +207,9 @@ def _worker_model(worker: Any, weight: torch.Tensor, head_dtype: torch.dtype | N
         logits_processor=processor,
         compute_logits=lambda hidden: processor(head, hidden, skip_gather=True),
     )
+    if head_dtype == torch.float32:
+        head.tp_size = 1
+        worker.model.compute_logits = Qwen3ForCausalLM.compute_logits.__get__(worker.model)
 
 
 def _test_weight(vocab: int) -> torch.Tensor:

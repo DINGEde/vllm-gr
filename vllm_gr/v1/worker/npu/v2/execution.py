@@ -146,6 +146,8 @@ class AscendBeamRuntime:
             raise
 
     def _can_project_stage_logits(self) -> bool:
+        from vllm_gr.ops.sliced_logits import uses_direct_qwen_logits
+
         from ..stage_projection import supported_projection_parts
 
         parts = supported_projection_parts(self.native)
@@ -153,18 +155,10 @@ class AscendBeamRuntime:
             return False
         _, processor = parts
         model = self.get_model()
-        if processor is not getattr(model, "logits_processor", None) or processor.logits_as_input:
-            return False
-
-        from vllm.model_executor.models.qwen2 import Qwen2ForCausalLM
-        from vllm.model_executor.models.qwen3 import Qwen3ForCausalLM
-
-        # Compact projection implements the direct head call in these two methods.
-        # Other implementations may transform hidden states or logits.
-        compute_logits = getattr(getattr(model, "compute_logits", None), "__func__", None)
-        return compute_logits in (
-            Qwen2ForCausalLM.compute_logits,
-            Qwen3ForCausalLM.compute_logits,
+        return (
+            processor is getattr(model, "logits_processor", None)
+            and not processor.logits_as_input
+            and uses_direct_qwen_logits(model)
         )
 
     def bind_cache(self, config, caches, physical_blocks):
@@ -175,7 +169,7 @@ class AscendBeamRuntime:
             self.graph_manager.close()
         self.kv_cache = None
 
-    def reserved_memory_bytes(self) -> int:
+    def reserved_memory_bytes(self, *, include_decode_graph_banks: bool = True) -> int:
         if self.beam_execution is None:
             return 0
         assert self.beam_workspace is not None
@@ -188,7 +182,9 @@ class AscendBeamRuntime:
             else 0
         )
         graphs = (
-            self.graph_manager.reserved_bytes(self.native.get_kv_cache_spec())
+            self.graph_manager.reserved_bytes(
+                self.native.get_kv_cache_spec(), include_decode_banks=include_decode_graph_banks
+            )
             if self.graph_manager is not None
             else 0
         )

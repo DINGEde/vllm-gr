@@ -8,6 +8,7 @@ from typing import Any, cast
 import torch
 
 from vllm_gr.ops.cuda.unconstrained_topk_mcap import LOCAL_TILE_SIZE
+from vllm_gr.ops.sliced_logits import uses_direct_qwen_logits
 
 SLICE_AUTO = -1
 HEAD_SLICE_MIN_COLS = 16384
@@ -50,7 +51,9 @@ def eligible_head(
         return None
     weight = head.weight
     supports_output_dtype = processor.head_dtype in (None, weight.dtype) or (
-        allow_fp32_output and processor.head_dtype == torch.float32
+        allow_fp32_output
+        and processor.head_dtype == torch.float32
+        and uses_direct_qwen_logits(model)
     )
     if (
         not weight.is_cuda

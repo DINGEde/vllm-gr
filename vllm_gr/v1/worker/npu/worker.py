@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 """Ascend GR Beam integration for the official vLLM-Ascend Worker."""
 
+from contextlib import contextmanager
+
 from vllm.logger import init_logger
 from vllm_ascend.worker.worker import NPUWorker
 
@@ -45,26 +47,38 @@ class AscendGRWorker(NPUWorker):
             return get_beam_graph_runtime_stats(self)
         return beam.graph_statistics()
 
-    def determine_available_memory(self) -> int:
+    @contextmanager
+    def _include_gr_memory_in_native_budget(self, *, include_decode_graph_banks: bool):
         runner = self.model_runner
         beam = getattr(runner, "_gr_ascend_beam", None)
         if beam is None or self.cache_config.kv_cache_memory_bytes is not None:
-            return super().determine_available_memory()
-        # Vendor measures activation growth from a snapshot after GR setup.
-        # Charge separately owned GR memory before vendor converts physical
-        # bytes to its cache planner budget.
-        reserved = beam.reserved_memory_bytes()
+            yield 0
+            return
+        reserved = beam.reserved_memory_bytes(include_decode_graph_banks=include_decode_graph_banks)
         model_bytes = runner.model_memory_usage
         runner.model_memory_usage = model_bytes + reserved
         try:
-            available = super().determine_available_memory()
+            yield reserved
         finally:
             runner.model_memory_usage = model_bytes
-        if available <= 0 and self.cache_config.kv_cache_memory_bytes is None:
+
+    def determine_available_memory(self) -> int:
+        # Vendor measures activation growth from a snapshot after GR setup.
+        # Include GR memory before vendor converts physical bytes to KV budget.
+        with self._include_gr_memory_in_native_budget(include_decode_graph_banks=True) as reserved:
+            available = super().determine_available_memory()
+        if reserved and available <= 0 and self.cache_config.kv_cache_memory_bytes is None:
             raise RuntimeError("Insufficient NPU memory for KV cache and GR Beam workspaces")
         if reserved and self.cache_config.kv_cache_memory_bytes is None:
             logger.info("Ascend GR reserved %d bytes before native KV cache planning", reserved)
         return available
+
+    def compile_or_warm_up_model(self):
+        # Vendor's saved startup plan includes measured graph capture memory.
+        # Keep the other GR reservations in that budget without charging the
+        # captured Decode banks again.
+        with self._include_gr_memory_in_native_budget(include_decode_graph_banks=False):
+            return super().compile_or_warm_up_model()
 
     def _start_weight_update(self, is_draft: bool = False) -> None:
         runner = self.model_runner

@@ -115,22 +115,30 @@ def test_prewarm_oom_rejects_publication_and_closes_candidate(
 
 
 @pytest.mark.parametrize(  # type: ignore[misc]
-    "head_dtype,batch_invariant,eligible,streaming",
+    "head_dtype,batch_invariant,transformed_logits,eligible,streaming",
     [
-        (None, False, True, True),
-        (torch.bfloat16, False, True, True),
-        (torch.float16, False, False, False),
-        (torch.float32, False, False, True),
-        (torch.float32, True, False, False),
+        (None, False, False, True, True),
+        (torch.bfloat16, False, False, True, True),
+        (torch.float16, False, False, False, False),
+        (torch.float32, False, False, False, True),
+        (torch.float32, False, True, False, False),
+        (torch.float32, True, False, False, False),
     ],
 )
 def test_streaming_uses_shared_native_projection_guard(
     monkeypatch: pytest.MonkeyPatch,
     head_dtype: torch.dtype | None,
     batch_invariant: bool,
+    transformed_logits: bool,
     eligible: bool,
     streaming: bool,
 ) -> None:
+    from vllm.model_executor.models.qwen3 import Qwen3ForCausalLM
+
+    class TransformedLogits(Qwen3ForCausalLM):
+        def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
+            return super().compute_logits(torch.nn.functional.normalize(hidden_states, dim=-1))
+
     monkeypatch.setattr(envs, "VLLM_BATCH_INVARIANT", batch_invariant)
     vocab = 24576
     with FakeTensorMode():
@@ -143,14 +151,16 @@ def test_streaming_uses_shared_native_projection_guard(
         processor.logits_as_input = False
         processor.soft_cap = None
         processor.scale = 1.0
+        model_class = TransformedLogits if transformed_logits else Qwen3ForCausalLM
+        model = model_class.__new__(model_class)
+        torch.nn.Module.__init__(model)
+        model.lm_head = plain_head(torch.empty((vocab, 32), device="cuda", dtype=torch.bfloat16))
+        model.logits_processor = processor
         worker = SimpleNamespace(
             vllm_config=engine_config(head_slice=16384),
             parallel_config=SimpleNamespace(tensor_parallel_size=1, pipeline_parallel_size=1),
             model_config=SimpleNamespace(),
-            model=SimpleNamespace(
-                lm_head=plain_head(torch.empty((vocab, 32), device="cuda", dtype=torch.bfloat16)),
-                logits_processor=processor,
-            ),
+            model=model,
         )
         assert (eligible_head(worker) is not None) == eligible
         head = StreamingConstrainedHead.for_worker(worker, backend, 4, 4)
