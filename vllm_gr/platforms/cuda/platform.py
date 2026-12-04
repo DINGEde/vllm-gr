@@ -43,12 +43,12 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
             raise ValueError("CUDA does not support npu_decode_execution='xllm'")
         if gr.beam_sid_stage_vocab:
             raise ValueError("beam.sid_stage_vocab requires the Ascend NPU backend")
+        if gr.beam_max_width is None or gr.attention_backend is not GRAttentionBackend.CUSTOM:
+            return
         compilation = config.compilation_config
         model = config.model_config
         if (
-            gr.beam_max_width is not None
-            and gr.attention_backend is GRAttentionBackend.CUSTOM
-            and gr.constraint_config.mode is ConstraintMode.TABLE
+            gr.constraint_config.mode is ConstraintMode.TABLE
             and model.dtype == torch.bfloat16
             and model.hf_text_config.model_type == "qwen3"
             and model.quantization is None
@@ -61,9 +61,7 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
             if getattr(model.hf_config, "head_dtype", None) is None:
                 model.hf_config.head_dtype = "float32"
         if (
-            gr.beam_max_width is not None
-            and gr.attention_backend is GRAttentionBackend.CUSTOM
-            and gr.deployment.prefill_graph_enabled
+            gr.deployment.prefill_graph_enabled
             and not config.model_config.enforce_eager
             and compilation.cudagraph_mode.has_full_cudagraphs()
             and config.cache_config.enable_extensible_kv_cache
