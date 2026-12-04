@@ -1,86 +1,52 @@
 # Ascend installation
 
-This guide applies to the vLLM-GR 0.30 release and the matching Ascend vendor image.
-The 0.34 upgrade currently targets CUDA.
+This checkout targets vLLM 0.34.0 with the official vLLM-Ascend 0.34.0rc1
+plugin on Atlas A2 (910B). Use Linux ARM64, an A2-compatible host driver,
+and the vendor Python 3.12 environment. The release pairs CANN
+9.3.0_20261128161700 with PyTorch 2.10.0, TorchNPU 2.10.0.post7 and
+Triton-Ascend 3.6.0.post2. The vendor Dockerfile installs the A2 FLA package
+(`flash-linear-attention-npu-a2==26.11.0.dev20261126`, import `fla_npu`) from
+the Ascend nightly wheel index. See the
+[official release notes](https://github.com/vllm-project/vllm-ascend/releases/tag/v0.34.0rc1).
 
-## Prerequisites
+## Build the A2 image
 
-- An Ascend NPU host (verified on 910B/950) with the matching driver
-- A container runtime (Docker or Podman)
-- 32GB+ RAM (recommended)
-- A vendor image matching the host hardware and operating system; see the
-  image variants below
-
-For the shared checkout, target-flag, and interpreter steps, see
-[Installation](README.md).
-
-### Vendor images
-
-Select a tag for your Ascend generation and host operating system.
-
-| Image tag | Hardware | Operating system |
-| --- | --- | --- |
-| `quay.io/ascend/vllm-ascend:v0.30.0rc2` | A2 (910B) | Ubuntu |
-| `quay.io/ascend/vllm-ascend:v0.30.0rc2-openeuler` | A2 (910B) | openEuler |
-| `quay.io/ascend/vllm-ascend:v0.30.0rc2-a5` | A5 (950DT) | Ubuntu |
-| `quay.io/ascend/vllm-ascend:v0.30.0rc2-a5-openeuler` | A5 (950DT) | openEuler |
-
-The validated stack includes Python 3.12, CANN 9.2.0, PyTorch / torch-npu
-2.10.0, vLLM 0.30.0, vLLM-Ascend 0.30.0rc2 and Triton-Ascend 3.6.0.
-Keep the NumPy and OpenCV builds supplied by the image.
-
-## Setup
-
-### Start the container
-
-Follow the vendor's release-specific container instructions for
-[A2](https://github.com/vllm-project/vllm-ascend/blob/v0.30.0rc2/docs/source/getting_started/quick_start/ascend_image/atlas-a2.inc.md)
-or [950DT / A5](https://github.com/vllm-project/vllm-ascend/blob/v0.30.0rc2/docs/source/getting_started/quick_start/ascend_image/atlas-950dt.inc.md).
-Use the image tag for your host from the table above and pass the assigned
-NPU through to the container. Mount your GR checkout, or clone it inside the
-container using the [shared checkout steps](README.md#shared-steps).
-
-Inside the container, confirm that your assigned device appears, then change
-to the GR repository root for the remaining steps.
+The CI build uses the vendor's
+[Ubuntu A2 Dockerfile at the release commit](https://github.com/vllm-project/vllm-ascend/blob/f76408ca5744871adfe43a15a31a458d973b45fd/Dockerfile).
+Run Buildx Bake from the GR checkout with a Linux ARM64 builder.
 
 ```bash
-npu-smi info
+docker buildx bake -f docker/npu-ci.hcl --load --set npu.tags=vllm-gr:ascend-0.34.0rc1 npu
 ```
+
+This builds the official A2 environment from its pinned tag and commit, then
+installs the matching xllm-ops and GR. The build verifies the vLLM and
+vLLM-Ascend source revisions and package versions. Start this image using the
+[vendor A2 container instructions](https://github.com/vllm-project/vllm-ascend/blob/v0.34.0rc1/docs/source/getting_started/quick_start/ascend_image/atlas-a2.inc.md)
+with the devices assigned to your job. In this image GR is installed in
+`/opt/vllm-gr`. Continue with [runtime verification](#verify-the-runtime).
+
+## Install in an existing vendor environment
+
+For development in a separately built official RC environment, first check
+that `npu-smi info` reports the assigned 910B device, then follow the steps
+below from the GR checkout. Use the same CANN build as the vendor runtime
+when building custom operators.
 
 ### Install xllm-ops
 
-Use the pinned revision below to avoid the optional operator metadata dependency
-regression introduced by [xllm-ops #113](https://github.com/xLLM-AI/xllm-ops/pull/113).
+From the GR checkout, run the installer with the Python environment that will
+run vLLM. It builds the six A2 kernels and the `custom_ops` wheel from
+`d5694d2248e24902b5a6331aa909b283a38f5bd6` using the same binding build
+as the CI image. Force a rebuild when preparing the environment because
+earlier builds also use the package name and version `custom_ops==1.0`.
+The installer imports the binding and checks that it exports all six functions.
 
 ```bash
-gr_checkout=$PWD
-git clone https://github.com/xLLM-AI/xllm-ops.git
-
-# Prepare the xllm-ops build
-cd xllm-ops
-git checkout --detach d5694d2248e24902b5a6331aa909b283a38f5bd6
-git submodule init
-git submodule update
-
-# Load the CANN environment supplied by the base image
 source "${ASCEND_TOOLKIT_HOME}/set_env.sh"
-
-# Build the operator subset vllm-gr calls. CANN 9.2.0's op store ships a
-# built-in CausalConv1d that collides with xllm-ops' custom operator of the
-# same type name, so build only the required operators instead of the full
-# set; the --no-build-* flags skip the unrelated third-party operator
-# libraries.
-bash build.sh \
-  -n "beam_search_group;cache_unshared_kv;select_unshared_kv;x_attention;onerec_final_beam_select;rec_constrained_top_k" \
-  --no-build-transformer --no-build-flash
-
-# Load the freshly installed custom operator library
-source "${ASCEND_HOME_PATH}/opp/vendors/custom_xllm_math/bin/set_env.bash"
-
-# Install the xllm-ops library
-cd test/python_test
-bash build_and_run.sh
-cd "$gr_checkout"
+XLLM_OPS_FORCE_REBUILD=1 bash tools/npu/install_xllm_ops.sh
+source tools/npu/xllm_env.sh
+load_xllm_env
 ```
 
 ### Install vLLM-GR
@@ -122,12 +88,13 @@ print("Beam execution operators available")
 PYOPS
 ```
 
-The environment report should show `platform: npu`. The operator probe checks
+The environment report should show `platform: npu`, the A2 FLA wheel
+version and `fla_npu.ops.ascendc: available`. The operator probe checks
 that the binding exports `cache_unshared_kv`, `x_attention` and
 `select_unshared_kv`. The quickstart below exercises inference on the device.
 
 To use `vllm ... --gr` commands, apply the
-[vLLM 0.30.0 CLI dispatch patch](../../cli/README.md#command-form-and-installation).
+[vLLM 0.34.0 CLI dispatch patch](../../cli/README.md#command-form-and-installation).
 The vendor image installs vLLM in editable mode. Use the source root reported
 by `python -m pip show vllm` as the patch target.
 
@@ -148,26 +115,10 @@ For local validation, see the
 [Ascend test runtime](../../contributing/ci/local_runner.md#ascend-test-runtime).
 For the environment check's output and exit status, see [check-env](../../cli/check_env.md).
 
-### Vendor package metadata
-
-!!! note "Dependency metadata in vendor images"
-
-    Keep the output of `python -m pip check` as a diagnostic. The validated
-    image has the metadata conflicts listed below. Use the runtime checks
-    above to confirm imports and operator availability.
-
-- Declaration conflict: the image's opencv-python-headless 5.x wheel declares
-  `numpy>=2` while triton-ascend 3.6.0 declares `numpy==1.26.4`. The
-  successful runtime validation used the vendor-supplied cv2 build. Confirm
-  its actual import with NumPy 1.26.4; a version declaration or vLLM's lazy
-  import fallback is not evidence of binary compatibility.
-- Metadata drift: the image's vllm-ascend metadata declares slightly older
-  companions (triton-ascend 3.2.2, torch-npu 2.10.0.post4) than the image
-  actually ships (3.6.0, post7).
-
-Treat these recorded vendor-image discrepancies separately from new missing
-or incompatible dependencies. Validate runtime versions, direct numpy/cv2
-imports, custom operator loading, and inference inside the selected image.
-Do not ignore unrelated `pip check` errors or replace vendor packages merely
-to silence the known reports. Package availability on PyPI and consistency
-of installed package metadata are separate questions.
+Run `python -m pip check` and record the package versions with the device
+results. GR uses NumPy 2.2.6 with the vendor OpenCV wheel. On Python 3.12,
+OpenCV requires NumPy 2 or later, while Triton-Ascend 3.6.0.post2 declares
+`numpy==1.26.4`. Record this conflict and exercise the active NumPy, cv2 and
+Ascend Triton imports. Keep the vendor Triton namespace: a standard Triton
+wheel can replace its Ascend backend. The runtime check imports
+`triton._C.libtriton.ascend` to catch that replacement.

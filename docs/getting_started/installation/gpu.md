@@ -53,8 +53,8 @@ python -m pip check
 ```
 
 Shared dependencies come from `requirements/common.txt`, while CUDA adds the
-vLLM runtime from `requirements/cuda.txt`. There is no CUDA extra. This upgrade targets CUDA.
-The [Ascend installation guide](npu.md) describes the previous 0.30 vendor stack.
+vLLM runtime from `requirements/cuda.txt`. There is no CUDA extra. For Ascend, use the
+[Ascend installation guide](npu.md) and its separate 0.34.0rc1 vendor stack.
 
 If you have `uv` installed, you can use it with the same target and dependency
 contract.

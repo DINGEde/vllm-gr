@@ -137,11 +137,13 @@ construction. Worker startup also refreshes the filter's native bindings.
 
 Scope: `backend`; backend ID: `ascend`
 
-The [NPU cache layout patch](../../../vllm_gr/v1/worker/npu/kv_layout_patch.py)
-lets eligible Ascend xllm Beam layers request contiguous prefix K/V at native
-allocation. Attention row selection is a separate reader (`select_beam_rows`)
-that checks layout, strides and format before using the paged block table.
-An unsuitable layout keeps the gather path.
+When Beam execution is enabled, `AscendGRModelRunner.initialize_kv_cache`
+calls `install_beam_kv_allocation_policy` before allocating pages. The
+[V2 cache policy](../../../vllm_gr/v1/worker/npu/v2/kv_cache.py) wraps
+`vllm_ascend.worker.v2.attn_utils.requires_contiguous_pa_kv_cache` once per
+worker process. It requests contiguous K and V for `AscendBeamAttentionImpl`
+layers with an unpadded `FullAttentionSpec` and a configured Beam width.
+Other layers and cache layouts use the vendor policy.
 
 ## Retired patches
 

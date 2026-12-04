@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
-"""Ascend GR Worker; device initialization remains with vllm-ascend."""
+"""Ascend GR Beam integration for the official vLLM-Ascend Worker."""
 
-from vllm.v1.utils import report_usage_stats
-from vllm.v1.worker.workspace import init_workspace_manager
 from vllm_ascend.worker.worker import NPUWorker
 
+from vllm_gr.config import GRAttentionBackend, GRConfig
 from vllm_gr.v1.worker.gr_context import get_beam_graph_runtime_stats
 from vllm_gr.v1.worker.gr_gc import freeze_gc_after_warmup
 from vllm_gr.v1.worker.hot_update import reload_trie
 
 
 class AscendGRWorker(NPUWorker):
-    get_gr_beam_graph_runtime_stats = get_beam_graph_runtime_stats
     gr_freeze_gc_after_warmup = freeze_gc_after_warmup
     reload_trie = reload_trie
 
@@ -22,20 +20,38 @@ class AscendGRWorker(NPUWorker):
         install_ascend_config_filter()
         super().__init__(*args, **kwargs)
 
-    def init_device(self):
-        from .kv_layout_patch import apply_npu_contiguous_kv_cache_patch
-        from .stage_projection import install_npu_stage_weight_update_hooks
-        from .startup_patch import apply_penalties_warmup_oom_guard
+    def _make_model_runner(self):
+        runner = super()._make_model_runner()
+        gr = GRConfig.from_vllm_config(self.vllm_config)
+        if gr.beam_max_width is None and gr.attention_backend is not GRAttentionBackend.CUSTOM:
+            return runner
 
-        if self.use_v2_model_runner:
-            raise ValueError("Ascend GR requires ModelRunner V1")
-        apply_npu_contiguous_kv_cache_patch()
-        apply_penalties_warmup_oom_guard()
-        install_npu_stage_weight_update_hooks(type(self))
-        self.device = self._init_device()
-        init_workspace_manager(self.device, 1)
-        from .model_runner import AscendGRModelRunner
+        from .v2.runner import bind_beam_runner
 
-        self.model_runner = AscendGRModelRunner(self.vllm_config, self.device)
-        if self.rank == 0:
-            report_usage_stats(self.vllm_config)
+        return bind_beam_runner(runner, gr)
+
+    def get_gr_beam_graph_runtime_stats(self):
+        beam = getattr(self.model_runner, "_gr_ascend_beam", None)
+        if beam is None:
+            return get_beam_graph_runtime_stats(self)
+        return beam.graph_statistics()
+
+    def determine_available_memory(self) -> int:
+        available = super().determine_available_memory()
+        beam = getattr(self.model_runner, "_gr_ascend_beam", None)
+        if beam is None or self.cache_config.kv_cache_memory_bytes is not None:
+            return available
+        available -= beam.reserved_memory_bytes()
+        if available <= 0:
+            raise RuntimeError("Insufficient NPU memory for KV cache and GR Beam workspaces")
+        return available
+
+    def _start_weight_update(self, is_draft: bool = False) -> None:
+        if not is_draft and hasattr(self.model_runner, "prepare_gr_weight_update"):
+            self.model_runner.prepare_gr_weight_update()
+        super()._start_weight_update(is_draft=is_draft)
+
+    def finish_weight_update(self) -> None:
+        super().finish_weight_update()
+        if hasattr(self.model_runner, "finish_gr_weight_update"):
+            self.model_runner.finish_gr_weight_update()

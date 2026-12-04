@@ -110,9 +110,9 @@ vLLM requires an explicit budget at least as large as the model length.
 
 ## ModelRunner selection
 
-vLLM 0.34.0 uses [CUDA ModelRunner V2](../design/module/model_runner_v2.md)
-for the Python and CLI entry points. Remove the old
-`VLLM_USE_V2_MODEL_RUNNER` setting from CUDA launch scripts.
+The Python and CLI entry points use [CUDA ModelRunner V2](../design/module/model_runner_v2.md)
+on CUDA and the vendor ModelRunner V2 on Ascend with vLLM-Ascend 0.34.0rc1.
+Remove legacy `VLLM_USE_V2_MODEL_RUNNER` settings from launch scripts.
 
 Some logs and tests use the name "Beam Search V1" for the Beam execution path.
 The [constraint table formats](constraint_tables.md#build) describe the catalog

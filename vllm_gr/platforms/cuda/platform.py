@@ -42,7 +42,7 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
         if gr.npu_decode_execution == "xllm":
             raise ValueError("CUDA does not support npu_decode_execution='xllm'")
         if gr.beam_sid_stage_vocab:
-            raise ValueError("beam.sid_stage_vocab requires NPU ModelRunner V1")
+            raise ValueError("beam.sid_stage_vocab requires the Ascend NPU backend")
         compilation = config.compilation_config
         model = config.model_config
         if (

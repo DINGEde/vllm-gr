@@ -10,7 +10,6 @@ Follow the [common setup](common.md#prerequisites) through
 [writing the YAML](../../examples/online_serving/catalog/README.md#write-the-server-configuration).
 Use the same tokenizer for the compiled table and evaluation. The generated
 `gr.constraint_table.backend` must match the device (`cuda` or `npu`).
-The command below selects ModelRunner V1 on both devices.
 
 Set `--n` to the maximum value in `gr.beam_width`. For the video task, the
 table constrains three generated SID tokens. Together with the two boundary
@@ -18,7 +17,7 @@ tokens, the request budget is five tokens. Without a table, this offline
 accuracy runner accepts one to three generated tokens within engine capacity.
 
 ```bash
-VLLM_USE_V2_MODEL_RUNNER=0 python -m benchmarks.open_one_rec.one_rec_acc_test \
+python -m benchmarks.open_one_rec.one_rec_acc_test \
   --model "$ONEREC_MODEL" \
   --dataset-path ./data/benchmark_data \
   --task-type video \

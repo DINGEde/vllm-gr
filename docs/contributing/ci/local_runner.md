@@ -32,11 +32,11 @@ or the [Ascend system tests](../../../tests/e2e/test_onerec_v1_npu_e2e.py).
 
 ### Ascend test runtime
 
-For local NPU validation, use the [Ascend vendor image](../../getting_started/installation/npu.md#prerequisites)
+For local NPU validation, use the [Ascend A2 image](../../getting_started/installation/npu.md#build-the-a2-image)
 and build xllm-ops for its CANN version. If the job activates Conda, check
 that `CONDA_PREFIX`, `PATH` and the CANN environment select that runtime.
 An environment built for vLLM 0.22 needs the current vendor stack before
-it can run the tests for vLLM 0.30.0.
+it can run the tests for vLLM 0.34.0 and vLLM-Ascend 0.34.0rc1.
 
 From the repository root, check the selected Python against the versions
 declared by the checkout before installing the GR developer extras. The

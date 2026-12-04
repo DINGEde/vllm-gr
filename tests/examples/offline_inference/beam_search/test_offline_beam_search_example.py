@@ -290,8 +290,8 @@ def test_npu_graph_example_requires_replay_only_for_decode(
         ("cuda", None, None),
         ("cuda", "", ""),
         ("cuda", "0", "0"),
-        ("npu", None, "0"),
-        ("npu", "1", "0"),
+        ("npu", None, None),
+        ("npu", "1", "1"),
     ],
 )
 def test_offline_example_selects_model_runner(
