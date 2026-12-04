@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from itertools import product
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -275,6 +276,18 @@ class OneRecNPUGraphTestWorkerExtension:
     def onerec_npu_graph_context_signature(self) -> tuple[int, tuple[int, ...]]:
         return _graph_context_signature(self)
 
+    def onerec_npu_check_rejected_weight_updates(self) -> None:
+        from vllm_ascend.ascend_config import get_ascend_config
+
+        start = getattr(self, "start_weight_update")
+        ascend_config = get_ascend_config()
+        with patch.object(ascend_config, "weight_nz_mode", 1):
+            with pytest.raises(ValueError, match="FRACTAL_NZ mode is enabled"):
+                start()
+        with patch.object(ascend_config, "weight_nz_mode", 0):
+            with pytest.raises(RuntimeError, match="Weight transfer not configured"):
+                start()
+
     def onerec_npu_trace_start(self) -> None:
         if getattr(self, "_onerec_trace", None) is not None:
             raise RuntimeError("an NPU forward trace is already active")
@@ -406,6 +419,8 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
             "tests.e2e.test_onerec_v1_npu_e2e.OneRecNPUGraphTestWorkerExtension"
         )
     comparison_prompts = _comparison_prompts(tokenizer, exact_prefill=exact_prefill)
+    large_batch_prompts = [comparison_prompts[row % 2][:32] for row in range(8)]
+    eager_large_outputs = {}
     if graph:
         print(
             "NPU Prefill regression: "
@@ -468,6 +483,10 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
                 eager_repeat,
                 "eager repeat B=2 N=3",
             )
+            for batch_size in (5, 8):
+                eager_large_outputs[batch_size] = _run_case(
+                    llm, tokenizer, large_batch_prompts[:batch_size], legal, steps=3
+                )
         else:
             batched_outputs = _run_case(
                 llm,
@@ -537,6 +556,9 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
         assert [2, _BEAM_WIDTH] in [list(shape) for shape in stats["captured_shapes"]]
         signature = llm.collective_rpc("onerec_npu_graph_context_signature")[0]
         for index, batch_size in enumerate((2, 1, 2)):
+            if index == 2:
+                llm.collective_rpc("onerec_npu_check_rejected_weight_updates")
+                assert llm.collective_rpc("onerec_npu_graph_context_signature")[0] == signature
             prompts = comparison_prompts[:batch_size]
             if batch_size == 2:
                 outputs, graph_trace = _run_traced_case(
@@ -610,6 +632,16 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
                 flush=True,
             )
             stats = current
+        before_large = _run_case(llm, tokenizer, comparison_prompts[:1], legal, steps=3)
+        for batch_size in (5, 8):
+            before = llm.collective_rpc("get_gr_beam_graph_runtime_stats")[0]
+            outputs = _run_case(llm, tokenizer, large_batch_prompts[:batch_size], legal, steps=3)
+            after = llm.collective_rpc("get_gr_beam_graph_runtime_stats")[0]
+            assert after["full_dispatches"] == before["full_dispatches"]
+            assert after["fallbacks"] - before["fallbacks"] == 2
+            _assert_batch_equal(eager_large_outputs[batch_size], outputs, f"eager B={batch_size}")
+        after_large = _run_case(llm, tokenizer, comparison_prompts[:1], legal, steps=3)
+        _assert_batch_equal(before_large, after_large, "B=1 after B=5 and B=8")
         # Short SIDs cannot traverse the enabled three-layer constraint table.
         for steps in (1, 2):
             with pytest.raises(

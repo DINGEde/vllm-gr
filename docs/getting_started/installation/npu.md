@@ -100,8 +100,21 @@ PY
 Before enabling native CLI dispatch in a source installation, the module
 entry point is `python -m vllm_gr.entrypoints.cli.main check-env --gr --npu`.
 Expect `platform: npu`, the A2 FLA distribution version, and
-`fla_npu.ops.ascendc: available`. Run the [OneRec quickstart](../quickstart.md#ascend)
-to exercise the model. The [XAttention output binding](../../design/feature/npu_decode_execution.md#optional-xattention-output-binding)
+`fla_npu.ops.ascendc: available`. To run the [OneRec quickstart](../quickstart.md#ascend)
+inside the GR image, mount the checkout used to build the image and the model
+directory when creating the container. Along with the vendor's device and
+driver arguments, pass the following options to `docker run`.
+
+```bash
+--mount "type=bind,src=$GR_SOURCE,dst=/workspace/vllm-gr,readonly" \
+--mount "type=bind,src=$ONEREC_MODEL,dst=/model,readonly" \
+--workdir /workspace/vllm-gr
+```
+
+Set `GR_SOURCE` and `ONEREC_MODEL` to absolute host paths before launching the
+container. Inside the container, set `ONEREC_MODEL=/model` and run the Ascend
+quickstart command from `/workspace/vllm-gr`. The
+[XAttention output binding](../../design/feature/npu_decode_execution.md#optional-xattention-output-binding)
 documents direct writes into the caller's attention buffer.
 
 ## Dependency checking on Ascend

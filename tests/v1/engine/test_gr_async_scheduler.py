@@ -35,7 +35,9 @@ from vllm_gr.v1.beam.dispatch import (
     GRWorkerResult,
 )
 from vllm_gr.v1.core.sched.beam_async_scheduler import (
+    _admit_owner,
     _gr_session_ready_to_finalize,
+    _release_owner,
     add_gr_session,
     attach_gr_stage_metadata,
     can_issue_gr_stage,
@@ -205,6 +207,51 @@ def test_caller_formed_batch_is_one_ordered_scheduler_session() -> None:
     assert metadata.request_ids == session.request_ids
     assert metadata.num_prompt_tokens == 5
     assert metadata.num_prompt_tokens_by_request == (3, 2)
+
+
+@pytest.mark.l1
+@pytest.mark.parametrize(
+    ("policy", "expected_order"),
+    [
+        ("fcfs", ["older-low", "later-high", "earlier-high"]),
+        ("priority", ["earlier-high", "later-high", "older-low"]),
+    ],
+)
+def test_waiting_sessions_follow_scheduler_policy(policy: str, expected_order: list[str]) -> None:
+    scheduler = _scheduler()
+    scheduler.scheduler_config.policy = policy
+
+    def enqueue(batch_id: str, priority: int, arrival_time: float):
+        batch = make_batch_request()
+        item = batch.items[0]
+        native = msgspec.structs.replace(
+            item.request,
+            request_id=batch_id,
+            external_req_id=batch_id,
+            priority=priority,
+            arrival_time=arrival_time,
+        )
+        new_batch = msgspec.structs.replace(
+            batch, batch_id=batch_id, items=(msgspec.structs.replace(item, request=native),)
+        )
+        return add_gr_session(scheduler, new_batch)
+
+    active = enqueue("active", 0, 1.0)
+    waiting = (
+        enqueue("older-low", 10, 2.0),
+        enqueue("later-high", -10, 4.0),
+        enqueue("earlier-high", -10, 3.0),
+    )
+    assert _admit_owner(scheduler) is active
+    assert all(session.resource_status is GRResourceStatus.WAITING for session in waiting)
+    _release_owner(scheduler, active)
+
+    for expected in expected_order:
+        owner = _admit_owner(scheduler)
+        assert owner is not None
+        assert owner.session_id == expected
+        _release_owner(scheduler, owner)
+    assert _admit_owner(scheduler) is None
 
 
 @pytest.mark.parametrize("native_block_ids", [False, True])

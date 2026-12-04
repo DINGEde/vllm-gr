@@ -259,7 +259,7 @@ def test_async_beam_queue_admission_counts_all_members(monkeypatch: pytest.Monke
     install_beam_queue_accounting()
     stats = Mock()
     processor = OutputProcessor(None, log_stats=False, admission_stats=stats)
-    scheduler = SimpleNamespace(max_num_queued_reqs=3, max_num_queued_tokens=9)
+    scheduler = SimpleNamespace(max_num_queued_reqs=3, max_num_queued_tokens=4)
     send = AsyncMock()
     engine = SimpleNamespace(
         output_processor=processor,
@@ -280,6 +280,7 @@ def test_async_beam_queue_admission_counts_all_members(monkeypatch: pytest.Monke
     leader.external_req_id = batch.batch_id
 
     async def run() -> None:
+        # Native admission permits a whole batch when the queue is empty.
         await submit_gr_session_async(engine, batch)
         assert processor.get_num_unfinished_requests() == 2
         assert processor.get_num_queued_tokens() == 5

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from vllm_gr.config import SUPPORTED_BEAM_BATCH_SIZES
+from vllm_gr.platforms.beam_requests import active_sequence_limit
 from vllm_gr.v1.attention.backends.ascend_v2 import (
     AscendAttentionMetadata,
     BeamDecodeMetadata,
@@ -80,8 +82,10 @@ class AscendBeamRuntime:
             "bsnd_capture_specs": deployment.npu_bsnd_capture_specs,
         }
         scheduler = self.vllm_config.scheduler_config
-        batch = min(max(deployment.beam_batch_sizes), scheduler.max_num_seqs)
+        protocol_limit = max(SUPPORTED_BEAM_BATCH_SIZES)
+        batch = min(protocol_limit, active_sequence_limit(scheduler, default=protocol_limit))
         width = gr.beam_max_width
+        rows = min(batch * width, scheduler.max_num_batched_tokens)
         table = runtime_constraint_table(gr)
         if table is not None and table.enabled:
             backend = self._load_constraint_backend(
@@ -89,7 +93,7 @@ class AscendBeamRuntime:
                 device=self.device,
                 vocab_size=model.get_vocab_size(),
                 dtype=model.dtype,
-                max_rows=batch * width,
+                max_rows=rows,
             )
             try:
                 self.constraint_backend = versioned_constraint_table(
@@ -110,7 +114,6 @@ class AscendBeamRuntime:
         )
 
         candidates = max(width, resolve_candidate_width(gr))
-        rows = min(batch * width, scheduler.max_num_batched_tokens)
         self.beam_workspace = BeamAdvanceWorkspace(
             batch, width, candidates, gr.beam_max_decode_steps, self.device
         )
@@ -149,8 +152,19 @@ class AscendBeamRuntime:
         if parts is None:
             return False
         _, processor = parts
-        return processor is getattr(self.get_model(), "logits_processor", None) and not (
-            processor.logits_as_input
+        model = self.get_model()
+        if processor is not getattr(model, "logits_processor", None) or processor.logits_as_input:
+            return False
+
+        from vllm.model_executor.models.qwen2 import Qwen2ForCausalLM
+        from vllm.model_executor.models.qwen3 import Qwen3ForCausalLM
+
+        # Compact projection implements the direct head call in these two methods.
+        # Other implementations may transform hidden states or logits.
+        compute_logits = getattr(getattr(model, "compute_logits", None), "__func__", None)
+        return compute_logits in (
+            Qwen2ForCausalLM.compute_logits,
+            Qwen3ForCausalLM.compute_logits,
         )
 
     def bind_cache(self, config, caches, physical_blocks):
@@ -161,14 +175,30 @@ class AscendBeamRuntime:
             self.graph_manager.close()
         self.kv_cache = None
 
-    def reserved_memory_bytes(self):
-        suffix = self.beam_execution.suffix_memory_bytes() if self.beam_execution else 0
+    def reserved_memory_bytes(self) -> int:
+        if self.beam_execution is None:
+            return 0
+        assert self.beam_workspace is not None
+        workspaces = self.beam_workspace.memory_bytes
+        if self.candidate_workspace is not None:
+            workspaces += self.candidate_workspace.memory_bytes
+        tables = (
+            sum(backend.device_memory_bytes for backend in self.constraint_backend.tables.values())
+            if self.constraint_backend is not None
+            else 0
+        )
         graphs = (
             self.graph_manager.reserved_bytes(self.native.get_kv_cache_spec())
             if self.graph_manager is not None
             else 0
         )
-        return suffix + graphs
+        return (
+            workspaces
+            + tables
+            + graphs
+            + self.beam_execution.stage_memory_bytes()
+            + self.beam_execution.suffix_memory_bytes(self.beam_workspace.max_batch_size)
+        )
 
     def graph_statistics(self):
         graph = self.graph_manager

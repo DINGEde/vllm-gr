@@ -34,7 +34,7 @@ from vllm.renderers.inputs.preprocess import prompt_to_seq
 from vllm_gr.config import GRConfig
 from vllm_gr.entrypoints.beam_search.exceptions import BeamSearchPrefillBudgetError
 from vllm_gr.logger import init_logger
-from vllm_gr.platforms.beam_requests import decode_batch_capacity
+from vllm_gr.platforms.beam_requests import active_sequence_limit, decode_batch_capacity
 from vllm_gr.v1.beam.batch_contracts import SUPPORTED_BEAM_BATCH_SIZES
 
 if TYPE_CHECKING:
@@ -336,14 +336,14 @@ async def create_completion_batch_dispatch(
         )
 
     scheduler = self.engine_client.vllm_config.scheduler_config
-    max_num_seqs = getattr(scheduler, "max_num_seqs", max(SUPPORTED_BEAM_BATCH_SIZES))
-    if count > max_num_seqs:
+    max_active = active_sequence_limit(scheduler, default=max(SUPPORTED_BEAM_BATCH_SIZES))
+    if count > max_active:
         return await _decline(
             self,
             request,
             raw_request,
             count,
-            f"prompt count {count} exceeds the sequence capacity {max_num_seqs}",
+            f"prompt count {count} exceeds the sequence capacity {max_active}",
         )
 
     budgets = _effective_budgets(self, request, engine_inputs)

@@ -14,8 +14,10 @@ import pytest
 from benchmarks.beam_search.measure_latency import validate_online_response
 from benchmarks.beam_search.measure_onerec_recall import (
     RECALL_PREFILL_BUCKETS,
+    batch_ranges,
     graph_delta,
     infer_batch,
+    infer_recall_task,
     recall_gr_config,
     recall_prefill_buckets,
     recall_runtime_prefill_buckets,
@@ -304,6 +306,64 @@ def test_recall_graph_gate_requires_every_b4_batch_to_replay() -> None:
             graph_delta([v2], [{**later, field: v2[field] + 1}], 2)
     with pytest.raises(RuntimeError, match="per worker"):
         graph_delta([v2, v2], [later, v2], 2)
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("count", [5, 6, 7])  # type: ignore[misc]
+@pytest.mark.parametrize("tail_mode", ["full", "piecewise", "none"])  # type: ignore[misc]
+def test_recall_counts_tail_predictions_but_gates_only_b4(
+    monkeypatch: pytest.MonkeyPatch, count: int, tail_mode: str
+) -> None:
+    from benchmarks.beam_search import measure_onerec_recall
+
+    stats: dict[str, Any] = {
+        "runner": "CudaGRModelRunnerV2",
+        "prefill_graph_captured_shapes": [(4, 16)],
+        "prefill_graph_captured_buckets": [16],
+        "prefill_graph_full_dispatches": 0,
+        "prefill_graph_piecewise_dispatches": 0,
+        "prefill_graph_none_dispatches": 0,
+    }
+    batch_sizes: list[int] = []
+
+    def predict(
+        _llm: Any, _tokenizer: Any, rows: list[list[int]], _params: Any, *, diagnostics: list[Any]
+    ) -> list[list[str]]:
+        size = len(rows)
+        batch_sizes.append(size)
+        mode = "full" if size == 4 else tail_mode
+        stats[f"prefill_graph_{mode}_dispatches"] += 1
+        diagnostics.extend([[] for _ in rows])
+        return [[f"prediction-{row[0]}"] for row in rows]
+
+    monkeypatch.setattr(measure_onerec_recall, "infer_batch", predict)
+    engine = SimpleNamespace(collective_rpc=lambda _method: [dict(stats)])
+    llm = SimpleNamespace(llm_engine=engine)
+    item = {
+        "task": "video",
+        "batches": list(batch_ranges(count, 4)),
+        "sample_ids": list(range(count)),
+        "token_rows": [[i] for i in range(count)],
+        "dataset": {
+            i: {"prompt": f"prompt-{i}", "ground_truth": f"truth-{i}"} for i in range(count)
+        },
+    }
+
+    samples, diagnostics, _, graph = infer_recall_task(
+        llm, None, item, None, 4, diagnostics_enabled=True
+    )
+    assert batch_sizes == {5: [4, 1], 6: [4, 2], 7: [4, 2, 1]}[count]
+    assert list(samples) == list(range(count))
+    assert [sample["generations"] for sample in samples.values()] == [
+        [f"prediction-{i}"] for i in range(count)
+    ]
+    assert [sample["sample_id"] for sample in diagnostics] == [str(i) for i in range(count)]
+    assert graph["expected_b4_replays"] == 1
+    assert graph["dispatches"] == {
+        "replay:4": 1,
+        "fallback:4:piecewise": 0,
+        "fallback:4:none": 0,
+    }
 
 
 @pytest.mark.l1  # type: ignore[misc]

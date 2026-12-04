@@ -196,6 +196,7 @@ pytestmark = pytest.mark.cpu_test
         ("broken", "broken", True, False),
         ("missing", "fail", True, False),
         ("missing", "default", True, True),
+        ("missing", "unpinned", False, False),
     ],
 )
 def test_install_checks_callable_ops_before_and_after_build(
@@ -250,9 +251,19 @@ def test_install_checks_callable_ops_before_and_after_build(
         BUILD_RESULT=after_build,
         XLLM_OPS_FORCE_REBUILD="1" if after_build == "rebuild" else "0",
     )
-    if after_build == "default":
+    if after_build in ("default", "unpinned"):
         checkout = tmp_path / "upstream"
         subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        commit = [
+            "git",
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+        ]
+        subprocess.run([*commit, "commit", "-qm", "test", "--allow-empty"], check=True)
         vendor = tmp_path / "toolkit/opp/vendors/custom_xllm_math/bin"
         vendor.mkdir(parents=True)
         (vendor / "set_env.bash").write_text(
@@ -293,6 +304,11 @@ def test_install_checks_callable_ops_before_and_after_build(
             ASCEND_TOOLKIT_ENV=toolkit_env.as_posix(),
             TEST_ROOT=tmp_path.as_posix(),
         )
+        env.pop("XLLM_OPS_REVISION", None)
+        if after_build == "default":
+            env["XLLM_OPS_REVISION"] = subprocess.check_output(
+                ["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True
+            ).strip()
     result = subprocess.run(
         ["bash", (ROOT / "tools/npu/install_xllm_ops.sh").as_posix()],
         cwd=tmp_path,
@@ -306,3 +322,5 @@ def test_install_checks_callable_ops_before_and_after_build(
     assert (tmp_path / "built").exists() == built
     if after_build == "missing-topk":
         assert "missing callable operators: rec_constrained_topk" in result.stderr
+    if after_build == "unpinned":
+        assert "is missing from this checkout" in result.stderr

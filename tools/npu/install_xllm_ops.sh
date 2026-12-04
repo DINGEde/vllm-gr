@@ -96,7 +96,7 @@ run_build() {
         die "xllm-ops target path exists but is not a directory: ${XLLM_OPS_DIR}"
     fi
 
-    if [[ ! -d "${XLLM_OPS_DIR}/.git" ]]; then
+    if [[ ! -e "${XLLM_OPS_DIR}/.git" ]]; then
         if [[ -e "${XLLM_OPS_DIR}" && -n "$(find "${XLLM_OPS_DIR}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
             die "xllm-ops directory is not an empty Git checkout: ${XLLM_OPS_DIR}"
         fi
@@ -106,13 +106,13 @@ run_build() {
         git -C "${XLLM_OPS_DIR}" checkout --detach "${XLLM_OPS_PIN}"
     else
         log "Using existing xllm-ops checkout: ${XLLM_OPS_DIR}"
-        if [[ ${XLLM_OPS_FORCE_REBUILD:-0} == 1 || -n ${XLLM_OPS_REVISION:-} ]]; then
-            local actual expected
-            actual=$(git -C "${XLLM_OPS_DIR}" rev-parse HEAD)
-            expected=$(git -C "${XLLM_OPS_DIR}" rev-parse --verify "${XLLM_OPS_PIN}^{commit}")
-            [[ $actual == "$expected" ]] || die "xllm-ops checkout is $actual; expected $expected"
-        fi
     fi
+
+    local actual expected
+    actual=$(git -C "${XLLM_OPS_DIR}" rev-parse --verify HEAD) || die "xllm-ops checkout has no HEAD"
+    expected=$(git -C "${XLLM_OPS_DIR}" rev-parse --verify "${XLLM_OPS_PIN}^{commit}") ||
+        die "xllm-ops revision ${XLLM_OPS_PIN} is missing from this checkout"
+    [[ $actual == "$expected" ]] || die "xllm-ops checkout is $actual; expected $expected"
 
     log "Initializing xllm-ops submodules"
     (cd "${XLLM_OPS_DIR}" && git submodule init && git submodule update)

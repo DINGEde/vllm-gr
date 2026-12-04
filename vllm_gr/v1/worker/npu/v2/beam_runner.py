@@ -116,21 +116,25 @@ class AscendBeamExecution:
                 self.projection.close()
             self.projection = projection
 
-    def suffix_memory_bytes(self):
+    def stage_memory_bytes(self) -> int:
+        token_maps = self.sid_vocab.stage_token_ids if self.sid_vocab is not None else ()
+        projection_bytes = self.projection.device_memory_bytes if self.projection is not None else 0
+        return projection_bytes + sum(ids.numel() * ids.element_size() for ids in token_maps)
+
+    def suffix_memory_bytes(self, batch: int) -> int:
         """Budget the active suffix plus a second bank during parent reorder."""
-        model = self.runner.vllm_config.model_config
-        hf = model.hf_config
-        batch = max(self.gr_config.deployment.beam_batch_sizes)
+        config = self.runner.vllm_config
+        model = config.model_config
         width = self.gr_config.beam_max_width
         steps = max(0, self.gr_config.beam_max_decode_steps - 1)
         return (
             4
-            * hf.num_hidden_layers
+            * model.get_num_layers(config.parallel_config)
             * batch
             * width
-            * hf.num_key_value_heads
+            * model.get_num_kv_heads(config.parallel_config)
             * steps
-            * hf.head_dim
+            * model.get_head_size()
             * torch.empty((), dtype=model.dtype).element_size()
         )
 

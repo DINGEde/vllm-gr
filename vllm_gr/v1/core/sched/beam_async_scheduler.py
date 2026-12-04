@@ -97,22 +97,36 @@ def _progress(scheduler: Any) -> None:
     scheduler._gr_progress = getattr(scheduler, "_gr_progress", 0) + 1
 
 
+def _session_priority_key(session: GRSessionState) -> tuple[int, float, str]:
+    # The first member is the batch's anchor. Use native Request ordering.
+    request = session.request.items[0].request
+    return request.priority, request.arrival_time, request.request_id
+
+
 def _admit_owner(scheduler: Any) -> GRSessionState | None:
     sessions = _sessions(scheduler)
     owner_id = getattr(scheduler, "_gr_owner", None)
     if owner_id is not None:
         return sessions[owner_id]
-    # Dict insertion order is the session FIFO, independent of native priority.
-    for session in sessions.values():
-        if session.resource_status is GRResourceStatus.WAITING:
-            generation = getattr(scheduler, "_gr_owner_generation", 0) + 1
-            scheduler._gr_owner_generation = generation
-            scheduler._gr_owner = session.session_id
-            session.owner_generation = generation
-            session.resource_status = GRResourceStatus.RUNNING
-            _progress(scheduler)
-            return session
-    return None
+    waiting = (
+        session
+        for session in sessions.values()
+        if session.resource_status is GRResourceStatus.WAITING
+    )
+    config = getattr(scheduler, "scheduler_config", None)
+    if getattr(config, "policy", "fcfs") == "priority":
+        session = min(waiting, key=_session_priority_key, default=None)
+    else:
+        session = next(waiting, None)
+    if session is None:
+        return None
+    generation = getattr(scheduler, "_gr_owner_generation", 0) + 1
+    scheduler._gr_owner_generation = generation
+    scheduler._gr_owner = session.session_id
+    session.owner_generation = generation
+    session.resource_status = GRResourceStatus.RUNNING
+    _progress(scheduler)
+    return session
 
 
 class _AdmissionQueue:

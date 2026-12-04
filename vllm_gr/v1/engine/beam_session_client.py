@@ -143,7 +143,6 @@ def release_gr_session_sync(engine: Any, session_id: str) -> None:
 
 
 async def submit_gr_session_async(engine: Any, request: BeamBatchRequest) -> AsyncGRSessionHandle:
-    from vllm.exceptions import MaxQueuedTokensError
     from vllm.v1.engine.exceptions import EngineDeadError
     from vllm.v1.engine.output_processor import RequestOutputCollector
 
@@ -154,21 +153,18 @@ async def submit_gr_session_async(engine: Any, request: BeamBatchRequest) -> Asy
     count = len(request.items)
     engine.check_admission(count, native_request.request_id)
     collector = RequestOutputCollector(native_request.sampling_params.output_kind, request.batch_id)
-    tracked = False
-    if scheduler.max_num_queued_reqs is not None or scheduler.max_num_queued_tokens is not None:
-        tokens = sum(len(item.request.prompt_token_ids) for item in request.items)
-        limit = scheduler.max_num_queued_tokens
-        if limit is not None and engine.get_num_queued_tokens() + tokens > limit:
-            engine._record_admission_rejection("max_num_queued_tokens")
-            raise MaxQueuedTokensError()
-        if count > 1:
-            add_beam_queue_usage(
-                engine.output_processor,
-                native_request.request_id,
-                count,
-                tokens - len(native_request.prompt_token_ids),
-            )
-            tracked = True
+    tracked = count > 1 and (
+        scheduler.max_num_queued_reqs is not None or scheduler.max_num_queued_tokens is not None
+    )
+    if tracked:
+        # Native admission checks current queue pressure. Account for the
+        # full admitted batch before the next request checks that pressure.
+        add_beam_queue_usage(
+            engine.output_processor,
+            native_request.request_id,
+            count,
+            sum(len(item.request.prompt_token_ids) for item in request.items[1:]),
+        )
     try:
         engine.output_processor.add_request(native_request, None, queue=collector)
     except BaseException:

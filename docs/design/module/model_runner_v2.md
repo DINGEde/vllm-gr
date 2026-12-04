@@ -51,6 +51,8 @@ before they invalidate the Prefill and Decode bindings; a live borrower is
 rejected. A subsequent capture uses fresh output storage.
 `profile_cudagraph_memory` re-runs the GR capture plan and closes the V2
 runtime in its `finally`, which deletes the runtime and the Decode graph.
+An empty Prefill capture grid still profiles the memory required by any
+configured Beam Decode graphs.
 
 The V2 runner also has these limits:
 

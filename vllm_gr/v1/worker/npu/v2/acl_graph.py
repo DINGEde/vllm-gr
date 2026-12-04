@@ -164,9 +164,10 @@ class AscendGraphManager:
             self.buckets = tuple(
                 sorted({min(value, limit) for value in get_default_buckets(config)})
             )
+            self.bsnd_specs = parse_bsnd_specs(options.get("bsnd_capture_specs", ""), self.buckets)
         else:
             self.buckets = ()
-        self.bsnd_specs = parse_bsnd_specs(options.get("bsnd_capture_specs", ""), self.buckets)
+            self.bsnd_specs = ()
         self.cols = (max_context + 127) // 128
         # ScatterPaKvCache requires unique, nonnegative slots. Extra pages
         # are private to graph padding and never visible to the scheduler.

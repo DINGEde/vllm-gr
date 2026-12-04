@@ -67,6 +67,14 @@ def validate_decode_token_budget(request: BeamBatchRequest, config: Any) -> None
     validate_beam_batch(request, beam_limits(config))
 
 
+def active_sequence_limit(scheduler_config: Any, *, default: int) -> int:
+    """Resolve the native Scheduler admission limit from its configuration."""
+    active = getattr(scheduler_config, "max_num_active_seqs", None)
+    if active is not None:
+        return active
+    return getattr(scheduler_config, "max_num_seqs", default)
+
+
 def decode_batch_capacity(config: Any, beam_width: int) -> int | None:
     """Return the physical Decode batch cap used for frontend grouping."""
     budget = beam_limits(config).max_decode_rows

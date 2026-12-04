@@ -31,14 +31,19 @@ class NativeWorker:
         self.model_runner = self._make_model_runner()
     def _make_model_runner(self):
         events.append("native_runner")
-        return SimpleNamespace(vllm_config=self.vllm_config)
+        return SimpleNamespace(vllm_config=self.vllm_config, model_memory_usage=256)
     def determine_available_memory(self):
         events.append("native_memory")
-        return 1024
+        if self.cache_config.kv_cache_memory_bytes is not None:
+            return self.cache_config.kv_cache_memory_bytes
+        return (1024 - self.model_runner.model_memory_usage) // 2
 
 native = ModuleType("vllm_ascend.worker.worker")
 native.NPUWorker = NativeWorker
 sys.modules[native.__name__] = native
+logger = ModuleType("vllm.logger")
+logger.init_logger = lambda _: SimpleNamespace(info=lambda *_: None)
+sys.modules[logger.__name__] = logger
 hot_update = ModuleType("vllm_gr.v1.worker.hot_update")
 hot_update.reload_trie = None
 sys.modules[hot_update.__name__] = hot_update
@@ -62,7 +67,8 @@ with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
     worker.init_device()
     assert type(worker).init_device is NativeWorker.init_device
     assert worker.model_runner.vllm_config is worker.vllm_config
-    assert worker.determine_available_memory() == 896
+    assert worker.determine_available_memory() == 320
+    assert worker.model_runner.model_memory_usage == 256
     worker.cache_config.kv_cache_memory_bytes = 1024
     assert worker.determine_available_memory() == 1024
     assert events == ["filter", "native_init", "install_platform", "native_device", "native_workspace",

@@ -1374,4 +1374,66 @@ def test_upstream_startup_keeps_health_reflection_stats_and_cleanup_order(
     asyncio.run(run())
 
 
+@pytest.mark.l2  # type: ignore[misc]
+@pytest.mark.parametrize("force_stop", [False, True])  # type: ignore[misc]
+def test_upstream_shutdown_bounds_unacknowledged_beam_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    force_stop: bool,
+) -> None:
+    from vllm.entrypoints.launchers import grpc_server as upstream
+
+    from vllm_gr.entrypoints.beam_search.client import _start_async_cleanup
+    from vllm_gr.entrypoints.grpc import serve
+
+    async def run() -> None:
+        backend = engine()
+        backend.get_num_unfinished_requests = lambda: 0
+        backend.shutdown = Mock()
+        server = SimpleNamespace(
+            stop=AsyncMock(),
+            add_generic_rpc_handlers=Mock(),
+            add_registered_method_handlers=Mock(),
+        )
+        entered_drain = asyncio.Event()
+        drain_cleanup = serve.drain_async_cleanup
+
+        async def observe_drain() -> None:
+            entered_drain.set()
+            await drain_cleanup()
+
+        async def missing_ack() -> None:
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(serve, "drain_async_cleanup", observe_drain)
+        monkeypatch.setattr(upstream, "_RPC_GRACE_S", 0.05)
+        pending, _ = _start_async_cleanup(missing_ack, "unacknowledged-retirement")
+        try:
+            with serve.patch_grpc_server():
+                servicer = BeamVllmEngineServicer(backend, 0.0)
+                upstream.vllm_engine_pb2_grpc.add_VllmEngineServicer_to_server(servicer, server)
+                task = asyncio.create_task(
+                    upstream._drain_and_stop(
+                        server,
+                        backend,
+                        30 if force_stop else 1,
+                        SimpleNamespace(count=0),
+                    )
+                )
+                try:
+                    await asyncio.wait_for(entered_drain.wait(), timeout=1)
+                    if force_stop:
+                        await asyncio.wait_for(server.stop(grace=None), timeout=1)
+                    await asyncio.wait_for(task, timeout=2)
+                    backend.shutdown.assert_called_once()
+                    assert not pending.done()
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 pytestmark = pytest.mark.cpu_test

@@ -216,7 +216,7 @@ def graph_delta(before, after, expected_batches):
         ):
             raise RuntimeError("prefill graph statistics format changed during Recall run")
         if native_v2:
-            # This timed window calls only synchronous B=4 Beam batches.
+            # This snapshot window contains only synchronous B=4 Beam batches.
             # Require each worker to replay every batch with FULL Prefill.
             worker_captures = [
                 [tokens, count] for count, tokens in current["prefill_graph_captured_shapes"]
@@ -273,6 +273,50 @@ def graph_delta(before, after, expected_batches):
         "dispatches": dict(dispatches),
         "expected_b4_replays": expected_replays,
     }
+
+
+def infer_recall_task(llm, tokenizer, item, params, batch_size, *, diagnostics_enabled):
+    from tqdm import tqdm
+
+    batches = item["batches"]
+    full_batches = sum(end - start == batch_size for start, end in batches)
+    graph_before = graph_stats(llm)
+    graph_after = graph_before
+    samples = {}
+    diagnostic_samples = [] if diagnostics_enabled else None
+    elapsed = 0.0
+    for index, (start, end) in enumerate(
+        tqdm(batches, desc=f"{item['task']} B={batch_size}"), start=1
+    ):
+        token_rows = item["token_rows"][start:end]
+        sample_ids = item["sample_ids"][start:end]
+        begin = time.perf_counter()
+        details = [] if diagnostics_enabled else None
+        predictions = infer_batch(llm, tokenizer, token_rows, params, diagnostics=details)
+        elapsed += time.perf_counter() - begin
+        if index == full_batches:
+            # The plan places all full batches before the smaller tail batches.
+            graph_after = graph_stats(llm)
+        for sid, generations in zip(sample_ids, predictions, strict=True):
+            original = item["dataset"][sid]
+            samples[sid] = {
+                "prompt": original["prompt"],
+                "generations": generations,
+                "ground_truth": original["ground_truth"],
+                "metadata": original.get("metadata", {}),
+            }
+        if diagnostic_samples is not None:
+            for sid, tokens, beams in zip(sample_ids, token_rows, details, strict=True):
+                diagnostic_samples.append(
+                    {
+                        "sample_id": str(sid),
+                        "prompt_token_count": len(tokens),
+                        "prompt_token_sha256": token_digest(tokens),
+                        "beams": beams,
+                    }
+                )
+    graph_runtime = graph_delta(graph_before, graph_after, full_batches)
+    return samples, diagnostic_samples, elapsed, graph_runtime
 
 
 def parse_args():
@@ -519,46 +563,13 @@ def main():
             for item in prepared:
                 task = item["task"]
                 task_start = time.perf_counter()
-                graph_before = graph_stats(llm)
-                samples = {}
-                diagnostic_samples = [] if diagnostics_enabled else None
-                elapsed = 0.0
-                for start, end in tqdm(item["batches"], desc=f"{task} B={args.batch_size}"):
-                    begin = time.perf_counter()
-                    details = [] if diagnostics_enabled else None
-                    predictions = infer_batch(
-                        llm, tokenizer, item["token_rows"][start:end], params, diagnostics=details
-                    )
-                    elapsed += time.perf_counter() - begin
-                    for sid, generations in zip(
-                        item["sample_ids"][start:end], predictions, strict=True
-                    ):
-                        original = item["dataset"][sid]
-                        samples[sid] = {
-                            "prompt": original["prompt"],
-                            "generations": generations,
-                            "ground_truth": original["ground_truth"],
-                            "metadata": original.get("metadata", {}),
-                        }
-                    if diagnostic_samples is not None:
-                        for sid, tokens, beams in zip(
-                            item["sample_ids"][start:end],
-                            item["token_rows"][start:end],
-                            details,
-                            strict=True,
-                        ):
-                            diagnostic_samples.append(
-                                {
-                                    "sample_id": str(sid),
-                                    "prompt_token_count": len(tokens),
-                                    "prompt_token_sha256": token_digest(tokens),
-                                    "beams": beams,
-                                }
-                            )
-                graph_runtime = graph_delta(
-                    graph_before,
-                    graph_stats(llm),
-                    sum(end - start == 4 for start, end in item["batches"]),
+                samples, diagnostic_samples, elapsed, graph_runtime = infer_recall_task(
+                    llm,
+                    tokenizer,
+                    item,
+                    params,
+                    args.batch_size,
+                    diagnostics_enabled=diagnostics_enabled,
                 )
 
                 # Preserve the existing per-task evaluator and SID/PID definitions.

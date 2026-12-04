@@ -53,6 +53,40 @@ class AscendBeamAttentionBackend(AscendAttentionBackend):
 class AscendBeamAttentionImpl(AscendAttentionBackendImpl):
     _gr_execution = None
 
+    def __init__(
+        self,
+        num_heads: int,
+        head_size: int,
+        scale: float,
+        num_kv_heads: int,
+        alibi_slopes: list[float] | None,
+        sliding_window: int | None,
+        kv_cache_dtype: str,
+        logits_soft_cap: float | None,
+        attn_type: str,
+        kv_sharing_target_layer_name: str | None,
+        sinks: torch.Tensor | None = None,
+        **kwargs,
+    ) -> None:
+        if sinks is not None:
+            raise ValueError("Ascend Beam attention does not support sinks")
+        if logits_soft_cap not in (None, 0.0):
+            raise ValueError("Ascend Beam attention does not support nonzero logits_soft_cap")
+        super().__init__(
+            num_heads,
+            head_size,
+            scale,
+            num_kv_heads,
+            alibi_slopes,
+            sliding_window,
+            kv_cache_dtype,
+            logits_soft_cap,
+            attn_type,
+            kv_sharing_target_layer_name,
+            sinks=sinks,
+            **kwargs,
+        )
+
     def validate_execution(self, execution):
         if not execution.is_available():
             raise RuntimeError("The configured Ascend Beam attention implementation is unavailable")

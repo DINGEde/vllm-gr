@@ -221,6 +221,13 @@ class ProjectedConstraintBackend:
     def __getattr__(self, name):
         return getattr(self.backend, name)
 
+    @property
+    def device_memory_bytes(self) -> int:
+        projection = self.stage_projection
+        return self.info.device_memory_bytes + (
+            projection.device_memory_bytes if projection is not None else 0
+        )
+
     def refresh_stage_projection(self, model) -> None:
         stage_vocab = getattr(self.backend, "stage_vocab", None)
         if stage_vocab is None or stage_vocab.vocab_size >= self.info.table_metadata.vocab_size:

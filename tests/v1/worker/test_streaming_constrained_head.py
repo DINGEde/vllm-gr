@@ -115,13 +115,13 @@ def test_prewarm_oom_rejects_publication_and_closes_candidate(
 
 
 @pytest.mark.parametrize(  # type: ignore[misc]
-    "head_dtype,batch_invariant,eligible",
+    "head_dtype,batch_invariant,eligible,streaming",
     [
-        (None, False, True),
-        (torch.bfloat16, False, True),
-        (torch.float16, False, False),
-        (torch.float32, False, False),
-        (None, True, False),
+        (None, False, True, True),
+        (torch.bfloat16, False, True, True),
+        (torch.float16, False, False, False),
+        (torch.float32, False, False, True),
+        (torch.float32, True, False, False),
     ],
 )
 def test_streaming_uses_shared_native_projection_guard(
@@ -129,6 +129,7 @@ def test_streaming_uses_shared_native_projection_guard(
     head_dtype: torch.dtype | None,
     batch_invariant: bool,
     eligible: bool,
+    streaming: bool,
 ) -> None:
     monkeypatch.setattr(envs, "VLLM_BATCH_INVARIANT", batch_invariant)
     vocab = 24576
@@ -152,4 +153,7 @@ def test_streaming_uses_shared_native_projection_guard(
             ),
         )
         assert (eligible_head(worker) is not None) == eligible
-        assert (StreamingConstrainedHead.for_worker(worker, backend, 4, 4) is not None) == eligible
+        head = StreamingConstrainedHead.for_worker(worker, backend, 4, 4)
+        assert (head is not None) == streaming
+        if head is not None:
+            assert head.logits_dtype == (head_dtype or torch.bfloat16)

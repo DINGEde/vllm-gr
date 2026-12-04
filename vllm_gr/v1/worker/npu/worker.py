@@ -2,12 +2,15 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 """Ascend GR Beam integration for the official vLLM-Ascend Worker."""
 
+from vllm.logger import init_logger
 from vllm_ascend.worker.worker import NPUWorker
 
 from vllm_gr.config import GRAttentionBackend, GRConfig
 from vllm_gr.v1.worker.gr_context import get_beam_graph_runtime_stats
 from vllm_gr.v1.worker.gr_gc import freeze_gc_after_warmup
 from vllm_gr.v1.worker.hot_update import reload_trie
+
+logger = init_logger(__name__)
 
 
 class AscendGRWorker(NPUWorker):
@@ -43,18 +46,39 @@ class AscendGRWorker(NPUWorker):
         return beam.graph_statistics()
 
     def determine_available_memory(self) -> int:
-        available = super().determine_available_memory()
-        beam = getattr(self.model_runner, "_gr_ascend_beam", None)
+        runner = self.model_runner
+        beam = getattr(runner, "_gr_ascend_beam", None)
         if beam is None or self.cache_config.kv_cache_memory_bytes is not None:
-            return available
-        available -= beam.reserved_memory_bytes()
-        if available <= 0:
+            return super().determine_available_memory()
+        # Vendor measures activation growth from a snapshot after GR setup.
+        # Charge separately owned GR memory before vendor converts physical
+        # bytes to its cache planner budget.
+        reserved = beam.reserved_memory_bytes()
+        model_bytes = runner.model_memory_usage
+        runner.model_memory_usage = model_bytes + reserved
+        try:
+            available = super().determine_available_memory()
+        finally:
+            runner.model_memory_usage = model_bytes
+        if available <= 0 and self.cache_config.kv_cache_memory_bytes is None:
             raise RuntimeError("Insufficient NPU memory for KV cache and GR Beam workspaces")
+        if reserved and self.cache_config.kv_cache_memory_bytes is None:
+            logger.info("Ascend GR reserved %d bytes before native KV cache planning", reserved)
         return available
 
     def _start_weight_update(self, is_draft: bool = False) -> None:
-        if not is_draft and hasattr(self.model_runner, "prepare_gr_weight_update"):
-            self.model_runner.prepare_gr_weight_update()
+        runner = self.model_runner
+        if (
+            not is_draft
+            and hasattr(runner, "prepare_gr_weight_update")
+            and not self._weight_update_active
+        ):
+            # These vendor checks do not mutate weights. Complete them before
+            # closing graphs, but tear down before the transfer engine can
+            # move parameters used by a captured graph.
+            self._check_nz_disabled()
+            self._check_weight_transfer_engine()
+            runner.prepare_gr_weight_update()
         super()._start_weight_update(is_draft=is_draft)
 
     def finish_weight_update(self) -> None:

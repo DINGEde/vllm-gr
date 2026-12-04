@@ -9,7 +9,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from tests.helpers.gr_config import update_worker_config, worker_config
+from tests.helpers.gr_config import table_constraint, update_worker_config, worker_config
 from vllm_gr.config import GRConfig
 from vllm_gr.config.models import DeploymentOptions
 from vllm_gr.v1.worker import gr_gc as _gc_runtime
@@ -249,8 +249,9 @@ def test_profile_decode_failure_propagates_without_freezing(
 
 
 @pytest.mark.parametrize("failure", [False, True])  # type: ignore[misc]
+@pytest.mark.parametrize("decode_only", [False, True])  # type: ignore[misc]
 def test_native_profiler_uses_gr_plan_and_cleans_temporary_decode(
-    monkeypatch: pytest.MonkeyPatch, failure: bool
+    monkeypatch: pytest.MonkeyPatch, failure: bool, decode_only: bool
 ) -> None:
     from contextlib import nullcontext
 
@@ -258,19 +259,29 @@ def test_native_profiler_uses_gr_plan_and_cleans_temporary_decode(
     from vllm.v1.worker.gpu import cudagraph_utils as native
 
     from vllm_gr.v1.worker.cuda.v2 import gpu_prefill_graph_runner_v2 as prefill
+    from vllm_gr.v1.worker.cuda.v2.model_runner import CudaGRModelRunnerV2
 
     mib = 1 << 20
     manager = SimpleNamespace(
-        needs_capture=lambda: True,
+        needs_capture=lambda: not decode_only,
         use_breakable_cg=False,
-        _capture_descs={Mode.FULL: list(range(7))},
+        _capture_descs={} if decode_only else {Mode.FULL: list(range(7))},
     )
-    worker = SimpleNamespace(
-        vllm_config=worker_config(GRConfig(beam_max_width=128)),
-        compilation_config=SimpleNamespace(cudagraph_mode=Mode.FULL),
-        needs_cudagraph_capture=manager.needs_capture,
-        speculator=None,
+    worker = cast(Any, CudaGRModelRunnerV2.__new__(CudaGRModelRunnerV2))
+    worker.vllm_config = worker_config(
+        GRConfig(
+            beam_max_width=128,
+            beam_max_decode_steps=3,
+            beam_worker_decision=True,
+            beam_graph_enabled=True,
+            constraint=table_constraint(),
+        ),
+        SimpleNamespace(scheduler_config=SimpleNamespace(async_scheduling=True, max_num_seqs=4)),
     )
+    worker.model_config = SimpleNamespace(enforce_eager=False)
+    worker.model_state = SimpleNamespace(supports_mm_inputs=False)
+    worker.compilation_config = SimpleNamespace(cudagraph_mode=Mode.FULL)
+    worker.speculator = None
     graph = Mock()
     events: list[str] = []
 
@@ -286,7 +297,8 @@ def test_native_profiler_uses_gr_plan_and_cleans_temporary_decode(
         assert profile_only
         assert manager._max_full_descs_to_capture == 2
         assert manager.pool == native.current_platform.get_global_graph_pool()
-        manager._capture_mem_samples.extend([10 * mib, 2 * mib])
+        if not decode_only:
+            manager._capture_mem_samples.extend([10 * mib, 2 * mib])
         worker._beam_decode_graph = graph
         from threading import Lock
 
@@ -302,7 +314,7 @@ def test_native_profiler_uses_gr_plan_and_cleans_temporary_decode(
         events.append("capture")
         if failure:
             raise RuntimeError("capture failure")
-        return 32 * mib  # 12 sampled FULL + 20 PW/Decode/fixed state.
+        return (20 if decode_only else 32) * mib
 
     def teardown(runner: Any) -> None:
         events.append("native teardown")
@@ -325,8 +337,9 @@ def test_native_profiler_uses_gr_plan_and_cleans_temporary_decode(
         with pytest.raises(RuntimeError, match="capture failure"):
             profile(worker)
     else:
-        # Extrapolation must use the GR plan's seven FULL v2.
-        assert profile(worker) == (20 + 10 + 6 * 2) * mib
+        # Decode/fixed state is measured even when there are no native graphs.
+        # The mixed case also extrapolates the plan's seven FULL captures.
+        assert profile(worker) == (20 if decode_only else 20 + 10 + 6 * 2) * mib
     assert events == ["capture", "native teardown"]
     assert type(native.current_platform)._global_graph_pool == pool
     assert worker.cudagraph_manager is None and worker._beam_decode_graph is None

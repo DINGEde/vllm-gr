@@ -53,6 +53,7 @@ class _BatchSelf:
         prompt_lengths: dict[int, int],
         max_num_batched_tokens: int = 4096,
         max_num_seqs: int = 8,
+        max_num_active_seqs: int | None = None,
     ) -> None:
         self.engine_inputs = engine_inputs
         self.prompt_lengths = prompt_lengths
@@ -65,6 +66,7 @@ class _BatchSelf:
                 scheduler_config=SimpleNamespace(
                     max_num_batched_tokens=max_num_batched_tokens,
                     max_num_seqs=max_num_seqs,
+                    max_num_active_seqs=max_num_active_seqs,
                 )
             )
         )
@@ -131,6 +133,7 @@ def make_serving(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _BatchSelf]:
             kwargs.pop("prompt_lengths", dict(_EQUAL_LENGTHS)),
             kwargs.pop("max_num_batched_tokens", 4096),
             kwargs.pop("max_num_seqs", 8),
+            kwargs.pop("max_num_active_seqs", None),
         )
         for name, value in kwargs.items():
             setattr(serving, name, value)
@@ -246,6 +249,13 @@ _DECLINE_CASES = [
     ("count 9", {}, {"prompt": ["a"] * 9}, 0, "not one of the configured Beam batch sizes"),
     ("capacity 2", {"max_num_seqs": 2}, {}, 1, "exceeds the sequence capacity 2"),
     (
+        "active capacity 1",
+        {"engine_inputs": [0, 1], "max_num_seqs": 8, "max_num_active_seqs": 1},
+        {"prompt": ["a", "b"]},
+        1,
+        "exceeds the sequence capacity 1",
+    ),
+    (
         "unequal budgets",
         {"prompt_lengths": {0: 10, 1: 20, 2: 30, 3: 40}},
         {},
@@ -299,7 +309,10 @@ def test_a_batch_renders_and_submits_once_at_capacity(
     logged: Mock,
     cache_enabled: bool,
 ) -> None:
-    serving = make_serving(max_num_batched_tokens=39 if cache_enabled else 40)
+    serving = make_serving(
+        max_num_batched_tokens=39 if cache_enabled else 40,
+        max_num_active_seqs=4,
+    )
     serving.engine_client.vllm_config.cache_config = SimpleNamespace(
         enable_prefix_caching=cache_enabled
     )
@@ -628,6 +641,7 @@ def test_real_response_conversion_preserves_indices_and_usage(
         max_tokens=5,
         use_beam_search=True,
         request_id="request-0",
+        priority=-10,
         return_token_ids=True,
     )
 
@@ -640,6 +654,7 @@ def test_real_response_conversion_preserves_indices_and_usage(
     assert result.usage.completion_tokens == 16
     assert result.usage.total_tokens == 56
     assert [len(call["prompt"]) for call in serving.beam_calls] == [4]
+    assert serving.beam_calls[0]["priority"] == -10
 
 
 @pytest.fixture  # type: ignore[misc]

@@ -53,5 +53,13 @@ class CudaGRModelRunnerV2(GPUModelRunner):
     def sample_gr_stage(self, grammar_output=None):
         return self._gr_gpu_stage_runner.sample(grammar_output)
 
+    def needs_cudagraph_capture(self) -> bool:
+        if super().needs_cudagraph_capture():
+            return True
+        runtime = getattr(self, "_gr_v2_runtime", None)
+        return (runtime is None or runtime.startup_failures is None) and bool(
+            resources.startup_decode_batches(self)
+        )
+
     def capture_gr_startup(self, allow_eager_fallback):
         return resources.capture_multibatch_forward(self, allow_eager_fallback=allow_eager_fallback)
