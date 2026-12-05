@@ -147,14 +147,15 @@ patches:
   installer: vllm_gr.v1.engine.engine_core_patch.apply_engine_core_request_patches
   activation: the shared EngineCore plan, including the sanitized NPU child entrypoint, detects incomplete request
     dispatch or Trie-capacity initialization; the constructor also verifies actual Worker readiness before accepting
-    requests; the same installer mounts hot-update utilities independently of the optional management listener
+    requests, including the actual Backend/Impl classes and resolved decode modes without an execution binding;
+    the same installer mounts hot-update utilities independently of the optional management listener
   validator_or_test:
   - vllm_gr.v1.engine.engine_core_patch.validate_engine_core_request_group
   - vllm_gr.v1.engine.engine_core_patch.validate_engine_core_entrypoint_patch
   - tests/v1/engine/test_gr_async_scheduler.py
   - tests/v1/engine/test_async_scheduling_scheduler.py
   - tests/constraints/test_multi_catalog_routing_npu.py
-  - tests/v1/test_ascend_compat.py
+  - tests/v1/test_compat_npu.py
   - tests/contract/test_upstream_patch_contracts.py::test_core_hot_update_utility_contracts
   - tests/sidecar/test_management.py
   - tests/platforms/test_worker_readiness.py
@@ -190,7 +191,7 @@ patches:
   activation: AscendGRWorker installs weight-update wrappers on its own subclass; model load attaches the instance
     stage projection; native NPUModelRunner and NPUWorker classes are unchanged
   validator_or_test:
-  - tests/v1/worker/test_npu_stage_projection_lifecycle.py
+  - tests/v1/worker/test_stage_projection_lifecycle_npu.py
   - tests/ops/test_stage_logits_npu.py
   process_roles:
   - npu_worker
@@ -258,11 +259,11 @@ patches:
     repair native config caller bindings even when the sanitizer is installed; entrypoint re-asserted on every create_engine_config
     call and initializes the shared EngineCore plan before native construction
   validator_or_test:
-  - tests/v1/test_ascend_compat.py::test_ascend_config_filter_preserves_engine_identity_and_gr_config
-  - tests/v1/test_ascend_compat.py::test_ascend_config_filter_restores_mapping_on_native_failure
-  - tests/v1/test_ascend_compat.py::test_ascend_entry_installs_filter_before_delegating
+  - tests/v1/test_compat_npu.py::test_ascend_config_filter_preserves_engine_identity_and_gr_config
+  - tests/v1/test_compat_npu.py::test_ascend_config_filter_restores_mapping_on_native_failure
+  - tests/v1/test_compat_npu.py::test_ascend_entry_installs_filter_before_delegating
   - tests/platforms/test_ascend_worker.py::test_ascend_subclass_preserves_initialization_order_and_native_class
-  - tests/v1/test_ascend_compat.py::test_config_binding_recheck_preserves_unrelated_overrides
+  - tests/v1/test_compat_npu.py::test_config_binding_recheck_preserves_unrelated_overrides
   process_roles:
   - main
   - engine_core
@@ -281,6 +282,7 @@ patches:
     exact AscendBeamAttentionImpl layers only
   validator_or_test:
   - tests/platforms/test_ascend_worker.py::test_ascend_v2_kv_policy_requests_contiguous_pages_for_beam_only
+  - tests/platforms/test_ascend_worker.py::test_ascend_subclass_preserves_initialization_order_and_native_class
   process_roles:
   - npu_worker
   target: vllm_ascend.worker.v2.attn_utils.requires_contiguous_pa_kv_cache

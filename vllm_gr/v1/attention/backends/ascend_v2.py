@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib import import_module
 from typing import TYPE_CHECKING
 
 import torch
@@ -53,8 +54,6 @@ class AscendBeamAttentionBackend(AscendAttentionBackend):
 
 
 class AscendBeamAttentionImpl(AscendAttentionBackendImpl):
-    _gr_execution = None
-
     def __init__(
         self,
         num_heads: int,
@@ -89,9 +88,6 @@ class AscendBeamAttentionImpl(AscendAttentionBackendImpl):
             **kwargs,
         )
 
-    def validate_execution(self, execution):
-        if not execution.is_available():
-            raise RuntimeError("The configured Ascend Beam attention implementation is unavailable")
         if (
             self.attn_type != AttentionType.DECODER
             or self.sliding_window is not None
@@ -102,13 +98,15 @@ class AscendBeamAttentionImpl(AscendAttentionBackendImpl):
         ):
             raise ValueError("Ascend Beam requires full decoder attention and NHD FP16/BF16 KV")
 
-    def bind_gr_attention_execution(self, execution):
-        self.validate_execution(execution)
-        self._gr_execution = execution
+        from vllm.config import get_current_vllm_config_or_none
 
-    def release_gr_attention_execution(self, execution):
-        if self._gr_execution is execution:
-            self._gr_execution = None
+        from vllm_gr.platforms.ascend.decode import engine_mode
+
+        self.decode_mode = engine_mode(get_current_vllm_config_or_none())
+        module = "xattention" if self.decode_mode == "xllm" else "cascade"
+        self._ops = import_module(f"vllm_gr.v1.worker.npu.v2.ops.{module}")
+        if not self._ops.is_available():
+            raise RuntimeError("The configured Ascend Beam attention implementation is unavailable")
 
     def forward(
         self,
@@ -141,13 +139,8 @@ class AscendBeamAttentionImpl(AscendAttentionBackendImpl):
         if output_scale is not None or output_block_scale is not None:
             raise NotImplementedError("Ascend V2 does not support quantized attention outputs")
         if isinstance(attn_metadata, BeamDecodeMetadata):
-            execution = self._gr_execution
-            if execution is None:
-                raise RuntimeError(
-                    "Ascend Beam Decode requires the engine's bound attention implementation"
-                )
             suffix_k, suffix_v = attn_metadata.suffix_caches[layer.layer_name]
-            return execution.decode(
+            return self._ops.decode(
                 query, key, value, kv_cache, suffix_k, suffix_v, attn_metadata, self.scale, output
             )
         metadata = attn_metadata

@@ -4,7 +4,7 @@
 
 Execute selected real methods via AST extraction to avoid importing the NPU
 runtime. Tensor doubles test ownership/routing, not kernel correctness.
-Run from the repository root: python -m tests.v1.worker.test_npu_prefill_bsnd
+Run from the repository root: python -m tests.v1.worker.test_prefill_bsnd_npu
 """
 
 import ast
@@ -162,12 +162,10 @@ class BSNDRegressions(unittest.TestCase):
             logits_soft_cap=0,
             sinks=None,
             alibi_slopes=None,
-            execution=platform,
+            _ops=platform,
         )
         owner._kv_cache_views = MethodType(extract(BACKEND, "_kv_cache_views", {}), owner)
-        shared = "vllm_gr/v1/attention/backends/beam_attn.py"
-        owner._cache_kv = MethodType(extract(shared, "_cache_kv", {}), owner)
-        owner._cache_scales = MethodType(extract(shared, "_cache_scales", {}), owner)
+        owner._cache_kv = MethodType(extract(BACKEND, "_cache_kv", {}), owner)
         meta = SimpleNamespace(
             prefill_fia_layout="BSND",
             num_reqs=4,
@@ -457,7 +455,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# `python -m tests.v1.worker.test_npu_prefill_bsnd` must keep working without pytest.
+# `python -m tests.v1.worker.test_prefill_bsnd_npu` must keep working without pytest.
 try:
     import pytest
 except ImportError:

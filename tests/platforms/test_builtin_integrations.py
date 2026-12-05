@@ -22,31 +22,6 @@ cuda = CudaGRPlatform()
 npu = AscendGRPlatform()
 
 
-def test_cuda_integration_lazily_returns_platform_modules(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    envs = ModuleType("vllm.envs")
-    setattr(envs, "VLLM_USE_V2_MODEL_RUNNER", False)
-    monkeypatch.setitem(sys.modules, "vllm.envs", envs)
-
-    gpu_attention = object()
-    imported: list[str] = []
-
-    def import_module(name: str) -> object:
-        imported.append(name)
-        return {
-            "vllm_gr.v1.attention.backends.beam_attn_gpu": gpu_attention,
-        }[name]
-
-    monkeypatch.setattr(f"{CudaGRPlatform.__module__}.import_module", import_module)
-
-    assert cuda.get_gr_worker_cls() == "vllm_gr.v1.worker.cuda.worker.CudaGRWorker"
-    assert cuda.get_attention_execution() is gpu_attention
-    assert imported == [
-        "vllm_gr.v1.attention.backends.beam_attn_gpu",
-    ]
-
-
 @pytest.mark.l1  # type: ignore[misc]
 def test_cuda_encoder_only_runner_uses_native_factory(monkeypatch: pytest.MonkeyPatch) -> None:
     from vllm.platforms import current_platform
@@ -63,45 +38,6 @@ def test_cuda_encoder_only_runner_uses_native_factory(monkeypatch: pytest.Monkey
     monkeypatch.setattr(Worker, "_make_model_runner", native_factory)
     assert worker._make_model_runner() is native_factory.return_value
     native_factory.assert_called_once_with()
-
-
-def test_npu_integration_lazily_returns_platform_modules(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    npu_runner = object()
-    npu_attention = object()
-    imported: list[str] = []
-
-    def import_module(name: str) -> object:
-        imported.append(name)
-        return {
-            "vllm_gr.v1.worker.npu.npu_model_runner_patch": npu_runner,
-            "vllm_gr.v1.worker.npu.v2.ops.cascade": npu_attention,
-        }[name]
-
-    monkeypatch.setattr(f"{AscendGRPlatform.__module__}.import_module", import_module)
-
-    assert npu.get_gr_worker_cls() == "vllm_gr.v1.worker.npu.worker.AscendGRWorker"
-    assert npu.get_attention_execution() is npu_attention
-    assert imported == [
-        "vllm_gr.v1.worker.npu.v2.ops.cascade",
-    ]
-
-
-@pytest.mark.l1  # type: ignore[misc]
-@pytest.mark.parametrize("mode", ["cascade", "xllm"])  # type: ignore[misc]
-def test_ascend_binding_uses_resolved_decode_implementation(
-    monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
-    from vllm_gr.platforms.ascend import decode
-
-    monkeypatch.setattr(decode, "engine_mode", lambda config: mode)
-    monkeypatch.setattr(
-        f"{AscendGRPlatform.__module__}.import_module",
-        lambda path: SimpleNamespace(is_available=lambda: True, __name__=path),
-    )
-    selected = npu.get_attention_execution()
-    assert selected.__name__.endswith("ops.xattention" if mode == "xllm" else "ops.cascade")
 
 
 def test_cuda_runtime_patch_is_noop() -> None:
