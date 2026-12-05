@@ -89,7 +89,7 @@ class StreamingConstrainedHead:
             else worker_slice_workspace(worker, weight.device)
         )
         return cls(
-            weight[offset : offset + size],
+            weight.narrow(0, offset, size),
             backend,
             top_k,
             cols,

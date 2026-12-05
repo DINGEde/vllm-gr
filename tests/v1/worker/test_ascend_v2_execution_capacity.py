@@ -3,6 +3,7 @@
 
 from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -82,6 +83,71 @@ def test_disabled_prefill_ignores_bsnd_specs_and_keeps_decode_capture() -> None:
     assert graph.buckets == graph.bsnd_specs == ()
     assert graph.extra_blocks == 0
     assert graph.decode_shapes == ((gr.beam_graph_batch_size, gr.beam_max_width),)
+
+
+@pytest.mark.parametrize("full_decode", [True, False])  # type: ignore[misc]
+def test_ascend_graph_plan_follows_active_sequence_limit(
+    monkeypatch: pytest.MonkeyPatch, full_decode: bool
+) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm.config.compilation import CUDAGraphMode
+
+    from vllm_gr.ops import sliced_logits
+    from vllm_gr.v1.worker.npu.v2.acl_graph import AscendGraphManager
+
+    gr = GRConfig(
+        beam_max_width=4,
+        beam_graph_enabled=full_decode,
+        beam_graph_batch_size=4,
+        npu_decode_execution="xllm",
+        deployment=DeploymentOptions(prefill_token_buckets=(512,), beam_batch_sizes=(1, 2, 4)),
+    )
+    config = SimpleNamespace(
+        additional_config={},
+        model_config=SimpleNamespace(max_model_len=512),
+        scheduler_config=SimpleNamespace(
+            max_num_seqs=8, max_num_active_seqs=1, max_num_batched_tokens=512
+        ),
+        compilation_config=SimpleNamespace(
+            cudagraph_mode=CUDAGraphMode.PIECEWISE,
+            is_attention_compiled_piecewise=lambda: True,
+            cudagraph_capture_sizes=[16],
+        ),
+    )
+    gr.write_to_vllm_config(config)
+    monkeypatch.setattr(sliced_logits, "uses_direct_qwen_logits", lambda _: True)
+    runner = SimpleNamespace(vllm_config=config, device=torch.device("cpu"), get_model=lambda: None)
+    graph = AscendGraphManager(runner, gr, {"bsnd_capture_specs": "512,1;512,4"})
+
+    assert graph.max_batch == 1
+    assert graph.bsnd_specs == ((512, 1),)
+    assert graph.decode_shapes == ()
+    assert graph.piecewise_shape is None
+
+
+@pytest.mark.parametrize("wrote_weight", [False, True])  # type: ignore[misc]
+def test_ascend_kernel_reload_keeps_ready_only_before_writing(wrote_weight: bool) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.worker.npu.v2.runner import AscendGRModelRunner
+
+    graph = Mock()
+    runner = object.__new__(AscendGRModelRunner)
+    runner.model = torch.nn.Linear(1, 1, bias=False).requires_grad_(False)
+    runner.model.weight.zero_()
+    runner.vllm_config = SimpleNamespace(
+        model_config=SimpleNamespace(quantization=None), load_config=object(), lora_config=None
+    )
+    runner._gr_ascend_beam = SimpleNamespace(beam_execution=None, graph_manager=graph)
+    runner._gr_ready = True
+    first = [("weight", torch.ones(1, 1))] if wrote_weight else []
+
+    with pytest.raises(AttributeError, match="unknown"):
+        runner.reload_weights(iter([*first, ("unknown", torch.ones(1, 1))]), None, False)
+
+    assert runner.model.weight.item() == int(wrote_weight)
+    assert runner._gr_ready is not wrote_weight
+    assert graph.close.call_count == int(wrote_weight)
+    graph.capture_startup.assert_not_called()
 
 
 def test_ascend_projection_keeps_model_compute_logits_overrides(

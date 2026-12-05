@@ -85,6 +85,7 @@ def test_npu_admission_rejects_v2_unconstrained_candidate_width_mismatch() -> No
         validate_gr_device_config(config)
 
 
+@pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize("mode", ["generic", "sid"])  # type: ignore[misc]
 @pytest.mark.parametrize("encoding", ["file", "python"])  # type: ignore[misc]
 def test_npu_v2_publishes_runner_generation_during_engine_config(
@@ -161,6 +162,7 @@ def _request(
 
 
 @pytest.mark.parametrize("mode", ["generic", "sid"])  # type: ignore[misc]
+@pytest.mark.l1  # type: ignore[misc]
 def test_npu_v2_accepts_request_before_native_preprocessing(mode: str) -> None:
     config = _host("npu", True)
     _gr_config(mode).write_to_vllm_config(config)

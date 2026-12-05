@@ -12,6 +12,7 @@ from unittest import mock
 
 import pytest
 
+from tests.helpers.gr_config import test_platform
 from tests.helpers.paths import REPO_ROOT
 from vllm_gr.v1.attention.backends.ascend.beam_attn import AscendBeamAttentionBackend
 from vllm_gr.v1.attention.backends.cuda import metadata as cuda_metadata
@@ -24,6 +25,14 @@ if str(ROOT) not in sys.path:
 
 class TestCustomAttentionBackendMarker(unittest.TestCase):
     """Verify CUSTOM backend marker persistence across CLI/API paths."""
+
+    def setUp(self):
+        self.enterContext(
+            mock.patch(
+                "vllm_gr.engine.arg_utils.get_current_gr_platform",
+                return_value=test_platform(None),
+            )
+        )
 
     @classmethod
     def setUpClass(cls):

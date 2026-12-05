@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.helpers.gr_config import test_platform
+from tests.helpers.gr_config import publish_test_limits, test_platform
 from vllm_gr.config import (
     ConstraintConfig,
     GRConfig,
@@ -57,6 +57,7 @@ def test_v1_npu_startup_routes_to_acl_graph_capture(
             additional_config={}, scheduler_config=SimpleNamespace(async_scheduling=True)
         )
     )
+    publish_test_limits(worker_vllm_config, "npu")
     worker = SimpleNamespace(
         device="npu",
         model_config=SimpleNamespace(enforce_eager=False),

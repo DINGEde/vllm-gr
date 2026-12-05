@@ -11,6 +11,7 @@ from unittest import mock
 
 import pytest
 
+from tests.helpers.gr_config import publish_test_limits
 from tests.helpers.paths import REPO_ROOT
 from vllm_gr.platforms.ascend import config_patch
 
@@ -231,6 +232,8 @@ def test_ascend_child_activates_live_trie_capacity_before_first_core_initializat
         if beam
         else {},
     )
+    if beam:
+        publish_test_limits(config, "npu")
     worker = SimpleNamespace(
         model_runner=SimpleNamespace(
             constraint_backend=SimpleNamespace(

@@ -11,6 +11,7 @@ from vllm.forward_context import BatchDescriptor
 from vllm.logger import init_logger
 
 from vllm_gr.platforms.ascend.decode import engine_mode
+from vllm_gr.platforms.beam_requests import beam_execution_batch_limit
 from vllm_gr.v1.attention.backends.ascend_v2 import (
     AscendAttentionMetadata,
     BeamDecodeMetadata,
@@ -175,7 +176,8 @@ class AscendGraphManager:
         max_context = config.model_config.max_model_len
         scheduler = config.scheduler_config
         max_tokens = scheduler.max_num_batched_tokens
-        self.max_batch = min(max(gr.deployment.beam_batch_sizes), scheduler.max_num_seqs)
+        batch_limit = beam_execution_batch_limit(scheduler)
+        self.max_batch = min(max(gr.deployment.beam_batch_sizes), batch_limit)
         self.max_kvlen = min(max_context, gr.deployment.prefill_kv_bound or max_context)
         self.steps = max(0, gr.beam_max_decode_steps - 1)
         widths = set(options.get("decode_graph_widths") or ())
@@ -188,10 +190,10 @@ class AscendGraphManager:
             if gr.beam_graph_active
             and self.decode_mode == "xllm"
             and self.steps
-            and gr.beam_graph_batch_size <= scheduler.max_num_seqs
+            and gr.beam_graph_batch_size <= batch_limit
             and gr.beam_graph_batch_size * width <= max_tokens
         )
-        self.piecewise_shape = self._piecewise_shape(config)
+        self.piecewise_shape = self._piecewise_shape(config, batch_limit)
         self.piecewise: PiecewiseDecode | None = None
         if gr.deployment.prefill_graph_enabled:
             from vllm_gr.v1.worker.prefill_graph_common import get_default_buckets
@@ -200,7 +202,13 @@ class AscendGraphManager:
             self.buckets = tuple(
                 sorted({min(value, limit) for value in get_default_buckets(config)})
             )
-            self.bsnd_specs = parse_bsnd_specs(options.get("bsnd_capture_specs", ""), self.buckets)
+            self.bsnd_specs = tuple(
+                (tokens, batch)
+                for tokens, batch in parse_bsnd_specs(
+                    options.get("bsnd_capture_specs", ""), self.buckets
+                )
+                if batch <= batch_limit
+            )
         else:
             self.buckets = ()
             self.bsnd_specs = ()
@@ -220,7 +228,7 @@ class AscendGraphManager:
         self.captured = False
         self._task_update_error = None
 
-    def _piecewise_shape(self, config):
+    def _piecewise_shape(self, config, batch_limit):
         from vllm_gr.ops.sliced_logits import uses_direct_qwen_logits
 
         gr = self.gr
@@ -231,7 +239,7 @@ class AscendGraphManager:
             or self.decode_mode != "xllm"
             or not self.steps
             or width is None
-            or batch > config.scheduler_config.max_num_seqs
+            or batch > batch_limit
             or batch * width > config.scheduler_config.max_num_batched_tokens
             or compilation is None
             or compilation.cudagraph_mode is None

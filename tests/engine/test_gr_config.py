@@ -42,9 +42,15 @@ def test_engine_config_entrypoint_preserves_unrelated_config(tmp_path: Path) -> 
     engine_args = engine_args_from_file(
         tmp_path, {"gr": {"beam_width": None, "candidate_width": None}}
     )
-    with mock.patch(
-        "vllm_gr.engine.arg_utils_gr.origin_create_engine_config",
-        return_value=vllm_config,
+    with (
+        mock.patch(
+            "vllm_gr.engine.arg_utils_gr.origin_create_engine_config",
+            return_value=vllm_config,
+        ),
+        mock.patch(
+            "vllm_gr.engine.arg_utils.get_current_gr_platform",
+            return_value=test_platform(None),
+        ),
     ):
         result = create_engine_config(engine_args)
 

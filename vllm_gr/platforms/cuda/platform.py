@@ -12,6 +12,7 @@ from vllm.logger import init_logger
 from vllm.platforms.cuda import CudaPlatform, CudaPlatformBase
 
 from .. import cuda_platform_plugin
+from ..beam_requests import beam_execution_batch_limit
 from ..interface import GRPlatform
 
 if TYPE_CHECKING:
@@ -67,7 +68,7 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
             and compilation.cudagraph_mode.has_full_cudagraphs()
             and config.cache_config.enable_extensible_kv_cache
             and any(
-                1 < size <= config.scheduler_config.max_num_seqs
+                1 < size <= beam_execution_batch_limit(config.scheduler_config)
                 for size in gr.deployment.beam_batch_sizes
             )
         ):

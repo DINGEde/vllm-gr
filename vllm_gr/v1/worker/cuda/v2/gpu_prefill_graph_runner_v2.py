@@ -24,6 +24,7 @@ from vllm.v1.worker.gpu.cudagraph_utils import (
 )
 
 from vllm_gr.config.models import deployment_for
+from vllm_gr.platforms.beam_requests import beam_execution_batch_limit
 from vllm_gr.v1.forward_context import fresh_prefill_capture
 from vllm_gr.v1.worker.cudagraph_capture import is_recoverable_capture_error
 from vllm_gr.v1.worker.prefill_graph_common import (
@@ -120,17 +121,16 @@ class PrefillCapturePlan:
     @classmethod
     def for_runner(cls, runner: Any) -> PrefillCapturePlan:
         manager = runner.cudagraph_manager
+        batch_limit = beam_execution_batch_limit(runner.scheduler_config)
         batch_sizes = tuple(
-            b
-            for b in get_prefill_graph_capture_num_reqs(runner.vllm_config)
-            if b <= runner.scheduler_config.max_num_seqs
+            b for b in get_prefill_graph_capture_num_reqs(runner.vllm_config) if b <= batch_limit
         )
         context = get_max_context_len(runner)
         token_limit = runner.scheduler_config.max_num_batched_tokens
         limit = (
             min(
                 token_limit,
-                max(batch_sizes, default=runner.scheduler_config.max_num_seqs) * context,
+                max(batch_sizes, default=batch_limit) * context,
             )
             if context
             else token_limit

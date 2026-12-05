@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import torch
 
+from vllm_gr.platforms.beam_requests import beam_execution_batch_limit
 from vllm_gr.v1.worker.cuda.beam_decode_graph import BeamDecodeGraph
 from vllm_gr.v1.worker.cuda.gr_inputs import GRInputBuffers
 
@@ -172,7 +173,7 @@ def startup_decode_batches(worker: Any) -> tuple[int, ...]:
     cfg = _get_gr_config(worker)
     if cfg.beam_max_width is None or not _capture_enabled(worker):
         return ()
-    max_reqs = worker.vllm_config.scheduler_config.max_num_seqs
+    max_reqs = beam_execution_batch_limit(worker.vllm_config.scheduler_config)
     return tuple(batch for batch in cfg.deployment.beam_batch_sizes if batch <= max_reqs)
 
 

@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 # mypy: disallow-untyped-decorators=False
 
+from typing import Any
+
 import pytest
 import torch
 
@@ -32,8 +34,18 @@ def test_ascend_v2_attention_capabilities(
 
     from vllm_gr.v1.attention.backends.ascend_v2 import AscendBeamAttentionImpl
 
-    native_init = Mock(return_value=None)
-    monkeypatch.setattr(AscendAttentionBackendImpl, "__init__", native_init)
+    native_init = Mock()
+
+    def initialize_native(impl: Any, *args: Any, **kwargs: Any) -> None:
+        native_init(*args, **kwargs)
+        impl.attn_type = AttentionType.DECODER
+        impl.sliding_window = None
+        impl.alibi_slopes = None
+        impl.use_bnsd_kv_cache = False
+        impl.kv_sharing_target_layer_name = None
+        impl.kv_cache_dtype = torch.bfloat16
+
+    monkeypatch.setattr(AscendAttentionBackendImpl, "__init__", initialize_native)
     params = (
         2,
         128,

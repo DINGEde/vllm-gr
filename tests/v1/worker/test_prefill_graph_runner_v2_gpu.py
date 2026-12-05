@@ -13,9 +13,14 @@ from vllm.v1.worker.gpu import cudagraph_utils as native
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 
 from tests.helpers.gr_config import set_deployment
+from vllm_gr.config import GRConfig
+from vllm_gr.v1.worker import gr_startup
 from vllm_gr.v1.worker import prefill_graph_common as common
 from vllm_gr.v1.worker.cuda.v2 import gpu_prefill_graph_runner_v2 as pg2
-from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import close_v2_runtime
+from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import (
+    close_v2_runtime,
+    startup_decode_batches,
+)
 from vllm_gr.v1.worker.model_runner_patch import (
     make_load_model_with_constraint_backend,
     make_shutdown_with_constraint_backend,
@@ -137,6 +142,21 @@ def test_capture_policy_is_not_engine_capacity(
     plan = pg2.PrefillCapturePlan.for_runner(runner)
     assert set(plan.batch_sizes) == expected
     assert {d.num_reqs for d in plan.descriptors()[Mode.FULL]} == expected
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_startup_graph_plans_follow_active_sequence_limit(
+    runner: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    GRConfig(beam_max_width=128).write_to_vllm_config(runner.vllm_config)
+    runner.scheduler_config.max_num_seqs = 8
+    runner.scheduler_config.max_num_active_seqs = 1
+    runner.cudagraph_manager.compilation_config.prefill_cudagraph_capture_token_sizes = [128]
+    monkeypatch.setattr(gr_startup, "_capture_enabled", lambda _: True)
+
+    plan = pg2.PrefillCapturePlan.for_runner(runner)
+    assert plan.batch_sizes == startup_decode_batches(runner) == (1,)
+    assert {desc.num_reqs for desc in plan.descriptors()[Mode.FULL]} == {1}
 
 
 @pytest.mark.parametrize("override", ["1,2,4", "3,7", "8"])  # type: ignore[misc]

@@ -22,6 +22,7 @@ from vllm.v1.engine import (
 )
 
 from tests.helpers.beam_requests import make_batch_request, make_multi_batch_request
+from tests.helpers.gr_config import publish_test_limits
 from vllm_gr.v1.beam.batch_contracts import (
     BEAM_BATCH_PROTOCOL_VERSION,
     BeamBatchFailure,
@@ -720,6 +721,7 @@ def test_gr_submission_disables_native_stop_ownership() -> None:
         preprocess_add_request=preprocess,
         add_request=lambda processed: added.append(processed),
     )
+    publish_test_limits(engine.vllm_config, "cuda")
 
     _handle_submit_gr_session(engine, request)
 

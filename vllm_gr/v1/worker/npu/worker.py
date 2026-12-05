@@ -17,7 +17,7 @@ from vllm_gr.v1.worker.gr_gc import freeze_gc_after_warmup
 from vllm_gr.v1.worker.hot_update import reload_trie
 
 logger = init_logger(__name__)
-_KV_BUDGET_VERSION = 4
+_KV_BUDGET_VERSION = 5
 
 
 class AscendGRWorker(NPUWorker):

@@ -197,6 +197,9 @@ pytestmark = pytest.mark.cpu_test
         ("missing", "fail", True, False),
         ("missing", "default", True, True),
         ("missing", "unpinned", False, False),
+        ("ready", "default", True, True),
+        ("ready", "wrong-pin", False, False),
+        ("ready", "custom-pin", False, False),
     ],
 )
 def test_install_checks_callable_ops_before_and_after_build(
@@ -241,6 +244,7 @@ def test_install_checks_callable_ops_before_and_after_build(
     env.pop("ASCEND_TOOLKIT_HOME", None)
     env.pop("ASCEND_HOME_PATH", None)
     env.pop("ASCEND_TOOLKIT_ENV", None)
+    env.pop("XLLM_OPS_REVISION", None)
     env.update(
         PATH=str(tmp_path) + os.pathsep + env["PATH"],
         TEST_PYTHON=Path(sys.executable).as_posix(),
@@ -251,7 +255,7 @@ def test_install_checks_callable_ops_before_and_after_build(
         BUILD_RESULT=after_build,
         XLLM_OPS_FORCE_REBUILD="1" if after_build == "rebuild" else "0",
     )
-    if after_build in ("default", "unpinned"):
+    if after_build in ("default", "unpinned", "wrong-pin"):
         checkout = tmp_path / "upstream"
         subprocess.run(["git", "init", "-q", str(checkout)], check=True)
         commit = [
@@ -304,11 +308,12 @@ def test_install_checks_callable_ops_before_and_after_build(
             ASCEND_TOOLKIT_ENV=toolkit_env.as_posix(),
             TEST_ROOT=tmp_path.as_posix(),
         )
-        env.pop("XLLM_OPS_REVISION", None)
         if after_build == "default":
             env["XLLM_OPS_REVISION"] = subprocess.check_output(
                 ["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True
             ).strip()
+    if after_build in ("wrong-pin", "custom-pin"):
+        env["XLLM_OPS_REVISION"] = "unavailable-test-revision"
     result = subprocess.run(
         ["bash", (ROOT / "tools/npu/install_xllm_ops.sh").as_posix()],
         cwd=tmp_path,
@@ -322,5 +327,7 @@ def test_install_checks_callable_ops_before_and_after_build(
     assert (tmp_path / "built").exists() == built
     if after_build == "missing-topk":
         assert "missing callable operators: rec_constrained_topk" in result.stderr
-    if after_build == "unpinned":
+    if after_build in ("unpinned", "wrong-pin"):
         assert "is missing from this checkout" in result.stderr
+    if after_build == "custom-pin":
+        assert "XLLM_OPS_REVISION requires the built-in build path" in result.stderr

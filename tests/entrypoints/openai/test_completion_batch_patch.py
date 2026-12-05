@@ -15,6 +15,7 @@ import pytest
 from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion
 
 import vllm_gr.entrypoints.openai.completion_batch_patch as patch_module
+from tests.helpers.gr_config import publish_test_limits
 from vllm_gr.entrypoints.openai.completion_batch_patch import (
     _batch_size,
     _create_completion_batched,
@@ -71,6 +72,7 @@ class _BatchSelf:
                 )
             )
         )
+        publish_test_limits(self.engine_client.vllm_config, "cuda")
         self.model_config = SimpleNamespace(max_model_len=4096)
         self.default_sampling_params: dict[str, Any] = {}
         self.override_max_tokens = None
@@ -415,7 +417,7 @@ def test_batch_policy_selects_fixed_http_sizes(
     from vllm_gr.config.parser import load_gr_config
 
     config = load_gr_config(overrides={"beam_batch_sizes": sizes or [1, 2, 4]})
-    serving.engine_client.vllm_config.additional_config = {"vllm_gr": gr_config_to_mapping(config)}
+    serving.engine_client.vllm_config.additional_config["vllm_gr"] = gr_config_to_mapping(config)
     request = make_request(prompt=["a"] * count)
     result = asyncio.run(create_completion_batch_dispatch(serving, request))
     if count in (sizes if sizes is not None else [1, 2, 4]):

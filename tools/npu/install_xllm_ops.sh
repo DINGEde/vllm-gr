@@ -84,6 +84,8 @@ PY
 
 run_build() {
     if [[ -n "${XLLM_OPS_BUILD_SCRIPT:-}" ]]; then
+        [[ -z "${XLLM_OPS_REVISION:-}" ]] ||
+            die "XLLM_OPS_REVISION requires the built-in build path; unset XLLM_OPS_BUILD_SCRIPT"
         [[ -f "${XLLM_OPS_BUILD_SCRIPT}" ]] || die "build script not found: ${XLLM_OPS_BUILD_SCRIPT}"
         log "Running build script: ${XLLM_OPS_BUILD_SCRIPT}"
         bash "${XLLM_OPS_BUILD_SCRIPT}"
@@ -161,7 +163,8 @@ is_npu_server || {
     exit 0
 }
 
-if [[ ${XLLM_OPS_FORCE_REBUILD:-0} != 1 ]] && probe_xllm_ops; then
+# The symbol probe cannot identify the revision of an installed binding.
+if [[ ${XLLM_OPS_FORCE_REBUILD:-0} != 1 && -z ${XLLM_OPS_REVISION:-} ]] && probe_xllm_ops; then
     log "xllm-ops is already installed; nothing to do."
     exit 0
 fi

@@ -61,7 +61,10 @@ def message(index: int = 0, *, binary: bool = True) -> Any:
 
 
 def engine() -> SimpleNamespace:
+    vllm_config = SimpleNamespace()
+    publish_test_limits(vllm_config, "cuda")
     return SimpleNamespace(
+        vllm_config=vllm_config,
         model_config=SimpleNamespace(max_model_len=8192, get_vocab_size=lambda: 128),
         input_processor=SimpleNamespace(
             tokenizer=SimpleNamespace(max_token_id=127, truncation_side="left")
@@ -686,7 +689,9 @@ def test_invalid_trie_uses_core_admission_and_service_recovers(
             backend.vllm_config = SimpleNamespace(device_config=SimpleNamespace(device=device))
             publish_test_limits(backend.vllm_config, device)
             original_submit = backend.submit_gr_session
-            core = SimpleNamespace(_gr_trie_count=trie_count, input_queue=Queue())
+            core = SimpleNamespace(
+                _gr_trie_count=trie_count, input_queue=Queue(), vllm_config=backend.vllm_config
+            )
 
             async def submit(request: Any) -> Any:
                 # Exercise the real Core admission boundary against the loaded count.

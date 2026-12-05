@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import ExitStack
+from itertools import chain
 from typing import Any, cast
 
 import torch
+from vllm.model_executor.model_loader.reload.inplace import get_parameter_for_reload
 from vllm_ascend.worker.v2.model_runner import NPUModelRunner
 
 from vllm_gr.config import GRConfig
@@ -145,9 +148,25 @@ class AscendGRModelRunner(NPUModelRunner):
         status = graph.status()
         return {**status, "captured": status["decode_shapes"], "fallback": {}}
 
-    def reload_weights(self, *args: Any, **kwargs: Any) -> None:
+    def reload_weights(
+        self,
+        weights_iterator: Iterable[tuple[str, torch.Tensor]] | None = None,
+        weights_path: str | None = None,
+        is_checkpoint_format: bool = True,
+    ) -> None:
+        if weights_iterator is not None and not is_checkpoint_format:
+            # Resolve the first parameter before tearing down the serving graphs.
+            weights_iterator = iter(weights_iterator)
+            try:
+                first = next(weights_iterator)
+            except StopIteration:
+                pass
+            else:
+                name, _ = first
+                get_parameter_for_reload(self.get_model(), name)
+                weights_iterator = chain((first,), weights_iterator)
         self.prepare_gr_weight_update()
-        super().reload_weights(*args, **kwargs)
+        super().reload_weights(weights_iterator, weights_path, is_checkpoint_format)
         self.finish_gr_weight_update()
 
     def prepare_gr_weight_update(self) -> None:
