@@ -115,6 +115,7 @@ def apply_scheduler_patch():
     """Install the native scheduler hooks for Beam dispatch and completion."""
     from vllm.v1.core.sched.scheduler import Scheduler
 
+    from vllm_gr.config import GRConfig
     from vllm_gr.v1.beam.batch_contracts import GRAdmissionError
     from vllm_gr.v1.beam.dispatch import GR_STAGE_OUTPUT_ATTR
     from vllm_gr.v1.core.sched.beam_async_scheduler import (
@@ -142,6 +143,11 @@ def apply_scheduler_patch():
         @wraps(original_add_request)
         def patched_add_request(self, request):
             batch_request = getattr(request, "gr_batch_request", None)
+            if (
+                batch_request is None
+                and GRConfig.from_vllm_config(self.vllm_config).deployment.beam_only
+            ):
+                raise GRAdmissionError("gr.beam_only accepts only GR Beam requests")
             sessions = getattr(self, "_gr_v1_sessions", {})
             if (batch_request is None and sessions) or (
                 batch_request is not None

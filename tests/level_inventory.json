@@ -1957,6 +1957,7 @@
     "tests/v1/beam/test_numpy_tokens.py::test_legacy_list_input_converts_to_array_at_batch_boundary": "l1",
     "tests/v1/engine/test_async_scheduling_scheduler.py::test_active_receipt_failure_requires_retirement_and_preserves_cancel": "l1",
     "tests/v1/engine/test_async_scheduling_scheduler.py::test_async_output_failure_reaches_native_multiproc_failure_channel": "l1",
+    "tests/v1/engine/test_async_scheduling_scheduler.py::test_beam_only_admission": "l1",
     "tests/v1/engine/test_async_scheduling_scheduler.py::test_chunked_prefill_configuration_rejected_without_ghost_session": "l1",
     "tests/v1/engine/test_async_scheduling_scheduler.py::test_duplicate_and_old_generation_do_not_consume_new_placeholders": "l1",
     "tests/v1/engine/test_async_scheduling_scheduler.py::test_early_terminal_releases_on_last_lookahead_receipt": "l1",

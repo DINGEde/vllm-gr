@@ -108,7 +108,11 @@ class AscendGRWorker(NPUWorker):
         # Keep the other GR reservations in that budget without charging the
         # captured Decode banks again.
         with self._include_gr_memory_in_native_budget(include_decode_graph_banks=False):
-            return super().compile_or_warm_up_model()
+            compilation = super().compile_or_warm_up_model()
+        beam = getattr(self.model_runner, "_gr_ascend_beam", None)
+        if beam is not None:
+            beam.warmup_beam_advance()
+        return compilation
 
     def _start_weight_update(self, is_draft: bool = False) -> None:
         runner = self.model_runner

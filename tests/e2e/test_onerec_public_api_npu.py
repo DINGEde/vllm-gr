@@ -280,6 +280,7 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
         work_dir / "onerec_npu_constraints.safetensors",
     )
     config: dict[str, Any] = {
+        "beam_only": True,
         "beam_graph_enabled": False,
         "worker_decision": True,
         "beam_width": [_BEAM_WIDTH] * 3,

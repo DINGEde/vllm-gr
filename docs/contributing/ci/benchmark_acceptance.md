@@ -256,6 +256,31 @@ must meet the pass@1, pass@32, and recall@32 floors in the
 [Video-100 baseline](../../../tests/baseline/onerec_video_benchmark.json). Equality passes.
 An accuracy result below a blocking threshold fails the pytest case.
 
+#### Ascend sampler warmup policy
+
+The Ascend Video-100 gate uses `gr.beam_only: true` for both offline and HTTP
+engines. The HTTP warmup, latency, and accuracy requests all use GR Beam.
+The OneRec [public API and graph-shape tests](../../../tests/e2e/test_onerec_public_api_npu.py)
+and [session tests](../../../tests/e2e/test_onerec_sessions_npu.py) use the same
+mode. These engines skip the native sampler profile during Worker startup
+and retain GR Beam warmup and automatic KV graph-memory profiling.
+
+The [dynamic Beam graph test](../../../tests/e2e/test_dynamic_beam_npu.py)
+issues ordinary `generate()` requests before and after Beam requests in
+the same GR engine. The [engine sequence test](../../../tests/e2e/test_engine_sequence_npu.py)
+uses ordinary generation in both GR and native engines. These tests keep
+native sampler profiling and protect ordinary generation and graph isolation.
+
+The sampler profile runs before the engine can accept requests. Deployments
+that serve only Beam can set `gr.beam_only: true`. Deployments that accept
+ordinary generation retain the default setting and its sampler peak-memory
+measurement. Before making Beam-only the default, confirm that supported
+OneRec callers no longer use ordinary generation, then review whether the
+mixed-path tests are still needed. Removing tests alone leaves existing
+callers able to submit ordinary requests.
+
+#### Accuracy and performance
+
 CUDA uses single-request graph captures with Prefill token buckets
 `[1024, 2048, 4096, 8192]` for both offline batch size 1 and HTTP concurrency 1.
 This bounds graph capture memory on L4 while covering the offline context limit.

@@ -71,6 +71,7 @@ def bind_runner(runner, config):
             128 if include_decode_graph_banks else 96
         ),
         profile_graph_memory=profile_prefill,
+        warmup_beam_advance=lambda: events.append("gr_beam_warmup"),
     )
     return runner
 fake_runner.bind_beam_runner = bind_runner
@@ -99,7 +100,7 @@ with patch("vllm_gr.platforms.ascend.config_patch.install_ascend_config_filter",
     assert worker.compile_or_warm_up_model() == 256
     assert events == ["filter", "native_init", "install_platform", "native_device", "native_workspace",
                       "native_runner", "gr_bind", "native_memory", "prefill_profile", "native_warmup",
-                      "native_memory", "native_warmup"], events
+                      "gr_beam_warmup", "native_memory", "native_warmup", "gr_beam_warmup"], events
     events.clear()
     larger = worker_module.AscendGRWorker()
     larger.vllm_config.scheduler_config.max_num_active_seqs = 8

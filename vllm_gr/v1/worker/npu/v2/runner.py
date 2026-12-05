@@ -81,6 +81,10 @@ class AscendGRModelRunner(NPUModelRunner):
             gr_gc.freeze_gc_after_graph_capture(self)
         return captured
 
+    def _dummy_sampler_run(self, hidden_states: torch.Tensor) -> None:
+        if not self._gr_ascend_beam.gr.deployment.beam_only:
+            super()._dummy_sampler_run(hidden_states)
+
     @torch.inference_mode()
     def execute_model(self, scheduler_output, *args: Any, **kwargs: Any):
         beam = self._gr_ascend_beam.beam_execution

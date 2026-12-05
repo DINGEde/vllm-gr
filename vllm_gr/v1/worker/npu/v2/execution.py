@@ -6,9 +6,11 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import torch
+from vllm.logger import init_logger
 
 from vllm_gr.platforms.beam_requests import beam_execution_batch_limit
 from vllm_gr.v1.attention.backends.ascend_v2 import (
@@ -19,6 +21,7 @@ from vllm_gr.v1.attention.backends.ascend_v2 import (
 
 from .acl_graph import AscendGraphManager
 from .beam_runner import AscendBeamExecution
+from .beam_state import advance_beams
 from .candidates import ProjectedConstraintBackend
 from .input_batch import prepare_input_batch
 from .kv_cache import BeamKVCache
@@ -27,6 +30,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from vllm.v1.core.sched.output import SchedulerOutput
+
+    from .beam_state import BeamState
+
+logger = init_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -128,6 +135,62 @@ class AscendBeamRuntime:
 
         if not model.enforce_eager:
             self.graph_manager = AscendGraphManager(self, gr, options)
+
+    @torch.inference_mode()
+    def warmup_beam_advance(self) -> None:
+        workspace = self.beam_workspace
+        width = self.gr.beam_max_width
+        if workspace is None or width is None:
+            return
+
+        deployment = self.gr.deployment
+        widths = deployment.beam_width
+        candidate_widths = deployment.candidate_width
+        if (
+            widths is None
+            or candidate_widths is None
+            or (len(set(widths)) == len(set(candidate_widths)) == 1)
+        ):
+            widths = (width,) * self.gr.beam_max_decode_steps
+            scalar = self.gr.beam_candidate_width
+            candidate_widths = (scalar,) * len(widths) if scalar is not None else widths
+        elif len(set(candidate_widths)) > 1 or max(widths) > max(candidate_widths):
+            candidate_widths = tuple(
+                min(candidates, retained)
+                for candidates, retained in zip(candidate_widths, widths, strict=True)
+            )
+        if widths[0] > candidate_widths[0]:
+            return
+
+        batch = self.gr.beam_graph_batch_size
+        if batch > workspace.max_batch_size or (
+            batch * width > self.vllm_config.scheduler_config.max_num_batched_tokens
+        ):
+            batch = 1
+        start = perf_counter()
+        # Launch the real kernels so Triton also builds and loads the launcher
+        # in this process. The temporary state never enters a Beam session.
+        state: BeamState | None = None
+        for retained, candidates in zip(widths, candidate_widths, strict=True):
+            input_width = 1 if state is None else state.width
+            shape = (batch * input_width, candidates)
+            state, _ = advance_beams(
+                state,
+                torch.zeros(shape, dtype=workspace.token_dtype, device=self.device),
+                torch.zeros(shape, dtype=torch.float32, device=self.device),
+                torch.ones(shape, dtype=torch.bool, device=self.device),
+                batch_size=batch,
+                output_width=retained,
+                workspace=workspace,
+            )
+        self.synchronize()
+        logger.info(
+            "Ascend GR Beam advance warmup finished in %.2f s (batch=%d, widths=%s, candidates=%s)",
+            perf_counter() - start,
+            batch,
+            widths,
+            candidate_widths,
+        )
 
     def _load_constraint_backend(self, table, **kwargs):
         from vllm_gr.constraints.loader import load_constraint_backend

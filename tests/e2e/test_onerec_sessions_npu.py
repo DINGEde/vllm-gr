@@ -166,6 +166,7 @@ def _run_sessions(work_dir: Path, *, constrained: bool, in_process: bool) -> Non
     vocab_size = AutoConfig.from_pretrained(model, trust_remote_code=True).vocab_size
     legal: set[tuple[int, int, int]] | None = None
     config: dict[str, Any] = {
+        "beam_only": True,
         "beam_graph_enabled": False,
         "worker_decision": True,
         "beam_width": [_BEAM_WIDTH] * _STEPS,

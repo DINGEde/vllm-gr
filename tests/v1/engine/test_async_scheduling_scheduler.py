@@ -192,6 +192,23 @@ def release_receipt(scheduled):
     return out
 
 
+def test_beam_only_admission(scheduler):
+    from vllm_gr.config import GRConfig
+    from vllm_gr.v1.beam.batch_contracts import GRAdmissionError
+
+    config = scheduler.vllm_config
+    gr = GRConfig.from_vllm_config(config)
+    assert not gr.deployment.beam_only
+    replace(gr, deployment=replace(gr.deployment, beam_only=True)).write_to_vllm_config(config)
+    request = Request.from_engine_core_request(
+        packed_request(make_batch_request().items[0].request), block_hasher=None
+    )
+    with pytest.raises(GRAdmissionError, match="beam_only"):
+        scheduler.add_request(request)
+    assert not scheduler.requests
+    assert add(scheduler, "beam") is not None
+
+
 @pytest.mark.parametrize("throttle_prefills", [False, True])
 @pytest.mark.parametrize("capacity_bound", [False, True])
 def test_native_prefill_throttle_preserves_decode_progress(

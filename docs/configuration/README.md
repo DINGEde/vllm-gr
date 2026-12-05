@@ -9,6 +9,13 @@ the upstream vLLM defaults.
 For CUDA workloads, see the [GPU performance tuning guide](gpu_tuning.md)
 to choose settings and device-specific starting points.
 
+Set `gr.beam_only: true` for a deployment that exclusively serves GR Beam
+requests. This requires a configured Beam width. The engine rejects ordinary
+generation requests in this mode, and the Ascend V2 worker skips native
+sampler profiling during startup. Beam warmup and KV memory profiling still
+run. The default is `false`, which preserves ordinary generation and native
+sampler profiling.
+
 ## Load and override a configuration
 
 ### Example
