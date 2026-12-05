@@ -45,7 +45,7 @@ steps:
           pytest
           --run-slow --strict-test-levels --durations=10 -sv -m 'l4 and npu_test'
           --basetemp=results/npu-dynamic-beam
-          tests/e2e/test_npu_dynamic_beam_st.py
+          tests/e2e/test_dynamic_beam_npu.py
         artifact_paths: "results/npu-dynamic-beam/**/*.json"
 
       - label: "OneRec V1 NPU Graph Shape Test"
@@ -58,7 +58,7 @@ steps:
           pytest
           --run-slow --strict-test-levels --durations=10 -sv -m 'l4 and npu_test'
           --basetemp=results/onerec-v1-npu-graph-shape
-          tests/e2e/test_onerec_v1_npu_e2e.py
+          tests/e2e/test_onerec_public_api_npu.py
         artifact_paths: "results/onerec-v1-npu-graph-shape/**/*.json"
 
       - label: "OneRec Video-100 Perf and Acc Test"
