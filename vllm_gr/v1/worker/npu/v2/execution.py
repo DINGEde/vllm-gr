@@ -194,6 +194,11 @@ class AscendBeamRuntime:
             + self.beam_execution.suffix_memory_bytes(self.beam_workspace.max_batch_size)
         )
 
+    def profile_prefill_graph_memory(self) -> int:
+        if self.graph_manager is None or not self.graph_manager.buckets:
+            return 0
+        return self.graph_manager.profile_prefill_bytes(self.native.get_kv_cache_spec())
+
     def graph_statistics(self):
         graph = self.graph_manager
         status = graph.status() if graph is not None else {}

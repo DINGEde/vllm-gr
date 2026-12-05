@@ -203,24 +203,73 @@ class AscendGraphManager:
         )
 
     @torch.inference_mode()
+    def profile_prefill_bytes(self, specs):
+        """Measure the resident Prefill capture cost before allocating scheduler KV."""
+        if not self.buckets:
+            return 0
+
+        from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroupSpec
+
+        from .kv_cache import BeamKVCache
+
+        assert self.runner.kv_cache is None and not self.prefill and not self.decode
+        first = next(iter(specs.values()))
+        config = KVCacheConfig(0, [], [KVCacheGroupSpec(list(specs), first)])
+        caches = {}
+        for name, spec in specs.items():
+            shape = (self.extra_blocks, spec.block_size, spec.num_kv_heads, spec.head_size)
+            caches[name] = tuple(
+                torch.empty(shape, dtype=spec.dtype, device=self.device) for _ in range(2)
+            )
+        cache = BeamKVCache(config, caches, self.extra_blocks)
+        layers = self.runner.vllm_config.compilation_config.static_forward_context
+        previous = {name: layers[name].kv_cache for name in caches}
+        try:
+            self.runner.kv_cache = cache
+            for name in caches:
+                layers[name].kv_cache = caches[name]
+            torch.npu.empty_cache()
+            free_before = torch.npu.mem_get_info(self.device)[0]
+            self._prepare_capture()
+            self._capture_prefill_graphs()
+            self.runner.synchronize()
+            return max(0, free_before - torch.npu.mem_get_info(self.device)[0])
+        finally:
+            try:
+                self.close()
+            finally:
+                self.runner.kv_cache = None
+                for name, original in previous.items():
+                    layers[name].kv_cache = original
+                del cache
+                caches.clear()
+                torch.npu.empty_cache()
+
+    def _prepare_capture(self):
+        self.pool = torch.npu.graph_pool_handle()
+        self.capture_stream = torch.npu.Stream(device=self.device)
+        self.update_stream = torch.npu.Stream(device=self.device)
+
+    @torch.inference_mode()
     def capture_startup(self):
         if self.captured:
             return bool(self.decode or self.prefill)
         if not self.decode_shapes and not self.buckets:
             self.captured = True
             return False
-        self.pool = torch.npu.graph_pool_handle()
-        self.capture_stream = torch.npu.Stream(device=self.device)
-        self.update_stream = torch.npu.Stream(device=self.device)
+        self._prepare_capture()
         for batch, width in self.decode_shapes:
             self._capture_decode(batch, width)
+        self._capture_prefill_graphs()
+        self.captured = True
+        return bool(self.decode or self.prefill)
+
+    def _capture_prefill_graphs(self):
         for total, batch in self.bsnd_specs:
             self._capture_prefill("BSND", total, batch)
         for total in reversed(self.buckets):
             if (total + self.max_batch - 1) // self.max_batch <= self.max_kvlen:
                 self._capture_prefill("TND", total, min(total, self.max_batch))
-        self.captured = True
-        return bool(self.decode or self.prefill)
 
     def _capture(self, entry, metadata):
         capture_stream = self.capture_stream
