@@ -17,7 +17,7 @@ from vllm_gr.v1.worker.gr_gc import freeze_gc_after_warmup
 from vllm_gr.v1.worker.hot_update import reload_trie
 
 logger = init_logger(__name__)
-_KV_BUDGET_VERSION = 2
+_KV_BUDGET_VERSION = 4
 
 
 class AscendGRWorker(NPUWorker):
@@ -86,12 +86,12 @@ class AscendGRWorker(NPUWorker):
         beam = getattr(self.model_runner, "_gr_ascend_beam", None)
         if beam is None or self.cache_config.kv_cache_memory_bytes is not None:
             return available
-        graph_bytes = beam.profile_prefill_graph_memory()
+        graph_bytes = beam.profile_graph_memory()
         if graph_bytes:
             available -= graph_bytes
             self.available_kv_cache_memory_bytes = available
             logger.info(
-                "Ascend GR Prefill ACL Graph profile reserved %d bytes; "
+                "Ascend GR ACL Graph profile reserved %d bytes; "
                 "adjusted KV cache budget to %d bytes",
                 graph_bytes,
                 available,

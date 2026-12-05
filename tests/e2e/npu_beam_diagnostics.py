@@ -212,11 +212,14 @@ class NPUV2BeamTrace:
             num_tokens = len(input_ids)
             replay = {}
             padded = num_tokens
-            if changed and changed[0] != "decode":
+            if changed and changed[0] in ("TND", "BSND"):
                 mode, padded = graph.last_prefill_replay
                 replay[str(padded)] = after[mode] - before[mode]
+            runtime_mode = "FULL" if changed else "NONE"
+            if "piecewise_decode" in changed:
+                runtime_mode = "PIECEWISE"
             event.update(
-                runtime_mode="FULL" if changed else "NONE",
+                runtime_mode=runtime_mode,
                 rows=num_tokens,
                 actual_tokens=num_tokens,
                 padded_tokens=padded,

@@ -7,6 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import torch
+from vllm.forward_context import BatchDescriptor
+from vllm.logger import init_logger
 
 from vllm_gr.platforms.ascend.decode import engine_mode
 from vllm_gr.v1.attention.backends.ascend_v2 import (
@@ -15,6 +17,8 @@ from vllm_gr.v1.attention.backends.ascend_v2 import (
 )
 
 from .beam_state import PackedSuffixKV
+
+logger = init_logger(__name__)
 
 
 def padded_tnd_lengths(query_starts, seq_lens, bucket):
@@ -59,6 +63,7 @@ class PrefillGraph:
     tasks: list = field(default_factory=list)
     workspaces: dict = field(default_factory=dict)
     lses: dict = field(default_factory=dict)
+    shared_workspaces: list[torch.Tensor] | None = None
 
     def fia(self, kwargs, output):
         """Bind FIA to a fixed workspace; record only host-varying TND tasks."""
@@ -80,6 +85,18 @@ class PrefillGraph:
             if self.layout == "TND":
                 ws_kwargs["actual_seq_kvlen"] = [self.max_kvlen] * len(kwargs["actual_seq_qlen"])
             workspace = torch_npu._npu_fused_infer_attention_score_v2_get_max_workspace(**ws_kwargs)
+            if self.shared_workspaces is not None:
+                for candidate in self.shared_workspaces:
+                    if (
+                        candidate.dtype == workspace.dtype
+                        and candidate.device == workspace.device
+                        and candidate.numel() >= workspace.numel()
+                    ):
+                        workspace = candidate
+                        break
+                else:
+                    # Preserve all buffers already bound to a captured graph.
+                    self.shared_workspaces.append(workspace)
             self.workspaces[key] = workspace
         lse = self.lses.get(key)
         if lse is None:
@@ -133,6 +150,20 @@ class DecodeGraph:
     output: torch.Tensor | None = None
 
 
+@dataclass(frozen=True)
+class BeamPiecewiseDescriptor(BatchDescriptor):
+    """Separate GR input addresses from the vendor request graph keys."""
+
+    owner: object = field(default_factory=object)
+
+
+@dataclass
+class PiecewiseDecode:
+    descriptor: BeamPiecewiseDescriptor
+    ids: torch.Tensor
+    positions: torch.Tensor
+
+
 class AscendGraphManager:
     """Startup capture, runtime replay-only, with exact Beam geometry."""
 
@@ -160,6 +191,8 @@ class AscendGraphManager:
             and gr.beam_graph_batch_size <= scheduler.max_num_seqs
             and gr.beam_graph_batch_size * width <= max_tokens
         )
+        self.piecewise_shape = self._piecewise_shape(config)
+        self.piecewise: PiecewiseDecode | None = None
         if gr.deployment.prefill_graph_enabled:
             from vllm_gr.v1.worker.prefill_graph_common import get_default_buckets
 
@@ -180,12 +213,37 @@ class AscendGraphManager:
         self.pool = None
         self.capture_stream = None
         self.update_stream = None
-        self.replays = {"decode": 0, "TND": 0, "BSND": 0}
+        self.replays = {"decode": 0, "piecewise_decode": 0, "TND": 0, "BSND": 0}
         self.decode_fallbacks = {}
         self.last_prefill_replay = None
         self.misses = 0
         self.captured = False
         self._task_update_error = None
+
+    def _piecewise_shape(self, config):
+        from vllm_gr.ops.sliced_logits import uses_direct_qwen_logits
+
+        gr = self.gr
+        batch, width = gr.beam_graph_batch_size, gr.beam_max_width
+        compilation = getattr(config, "compilation_config", None)
+        if (
+            gr.beam_graph_active
+            or self.decode_mode != "xllm"
+            or not self.steps
+            or width is None
+            or batch > config.scheduler_config.max_num_seqs
+            or batch * width > config.scheduler_config.max_num_batched_tokens
+            or compilation is None
+            or compilation.cudagraph_mode is None
+            or not compilation.cudagraph_mode.has_piecewise_cudagraphs()
+            or not compilation.is_attention_compiled_piecewise()
+            or batch * width not in compilation.cudagraph_capture_sizes
+            or getattr(config, "lora_config", None) is not None
+            or getattr(config, "speculative_config", None) is not None
+            or not uses_direct_qwen_logits(self.runner.get_model())
+        ):
+            return None
+        return batch, width
 
     def reserved_bytes(self, specs, *, include_decode_banks: bool = True):
         scratch = self.extra_blocks * sum(spec.page_size_bytes for spec in specs.values())
@@ -203,9 +261,9 @@ class AscendGraphManager:
         )
 
     @torch.inference_mode()
-    def profile_prefill_bytes(self, specs):
-        """Measure the resident Prefill capture cost before allocating scheduler KV."""
-        if not self.buckets:
+    def profile_graph_bytes(self, specs):
+        """Measure the GR capture cost before allocating scheduler KV."""
+        if not self.buckets and self.piecewise_shape is None:
             return 0
 
         from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroupSpec
@@ -215,13 +273,14 @@ class AscendGraphManager:
         assert self.runner.kv_cache is None and not self.prefill and not self.decode
         first = next(iter(specs.values()))
         config = KVCacheConfig(0, [], [KVCacheGroupSpec(list(specs), first)])
+        physical_blocks = max(1, self.extra_blocks)
         caches = {}
         for name, spec in specs.items():
-            shape = (self.extra_blocks, spec.block_size, spec.num_kv_heads, spec.head_size)
+            shape = (physical_blocks, spec.block_size, spec.num_kv_heads, spec.head_size)
             caches[name] = tuple(
                 torch.empty(shape, dtype=spec.dtype, device=self.device) for _ in range(2)
             )
-        cache = BeamKVCache(config, caches, self.extra_blocks)
+        cache = BeamKVCache(config, caches, physical_blocks)
         layers = self.runner.vllm_config.compilation_config.static_forward_context
         previous = {name: layers[name].kv_cache for name in caches}
         try:
@@ -231,6 +290,7 @@ class AscendGraphManager:
             torch.npu.empty_cache()
             free_before = torch.npu.mem_get_info(self.device)[0]
             self._prepare_capture()
+            self._capture_piecewise_decode()
             self._capture_prefill_graphs()
             self.runner.synchronize()
             return max(0, free_before - torch.npu.mem_get_info(self.device)[0])
@@ -253,23 +313,91 @@ class AscendGraphManager:
     @torch.inference_mode()
     def capture_startup(self):
         if self.captured:
-            return bool(self.decode or self.prefill)
-        if not self.decode_shapes and not self.buckets:
+            return bool(self.decode or self.prefill or self.piecewise)
+        if not self.decode_shapes and not self.buckets and self.piecewise_shape is None:
             self.captured = True
             return False
         self._prepare_capture()
         for batch, width in self.decode_shapes:
             self._capture_decode(batch, width)
+        self._capture_piecewise_decode()
         self._capture_prefill_graphs()
         self.captured = True
-        return bool(self.decode or self.prefill)
+        return bool(self.decode or self.prefill or self.piecewise)
+
+    def _piecewise_entries(self, descriptor):
+        from vllm_ascend.compilation.acl_graph import _acl_graph_wrappers
+
+        return tuple(
+            wrapper.concrete_aclgraph_entries
+            for wrapper in _acl_graph_wrappers
+            if descriptor in wrapper.concrete_aclgraph_entries
+        )
+
+    def _capture_piecewise_decode(self):
+        if self.piecewise_shape is None:
+            return
+        from vllm.config import CUDAGraphMode
+        from vllm_ascend.compilation.acl_graph import _acl_graph_wrappers
+
+        batch, width = self.piecewise_shape
+        rows = batch * width
+        cache = self.runner.kv_cache
+        bank = PackedSuffixKV.from_cache(cache.caches, batch, width, 1, self.device)
+        prefix = min(cache.block_size, self.max_kvlen)
+        metadata = BeamDecodeMetadata(
+            torch.zeros((batch, 1), dtype=torch.int32, device=self.device),
+            torch.full((batch,), prefix, dtype=torch.int32, device=self.device),
+            bank.caches,
+            0,
+            step_tensor=torch.ones(1, dtype=torch.int32, device=self.device),
+            beam_slots=torch.arange(batch, dtype=torch.int32, device=self.device),
+        )
+        entry = PiecewiseDecode(
+            BeamPiecewiseDescriptor(rows),
+            torch.zeros(rows, dtype=torch.long, device=self.device),
+            torch.full((rows,), prefix, dtype=torch.long, device=self.device),
+        )
+        self.piecewise = entry
+        self.runner._forward_hidden(entry.ids, entry.positions, metadata, compile_only=True)
+        self.runner.synchronize()
+        wrappers = [
+            wrapper
+            for wrapper in _acl_graph_wrappers
+            if wrapper.runtime_mode == CUDAGraphMode.PIECEWISE
+        ]
+        original_pools = [wrapper.graph_pool for wrapper in wrappers]
+        # The temporary budget probe releases every graph it captures. Keep
+        # those graphs out of the vendor pool that the native runner uses next.
+        pool = torch.npu.graph_pool_handle()
+        try:
+            for wrapper in wrappers:
+                wrapper.graph_pool = pool
+            self.runner._forward_hidden(
+                entry.ids, entry.positions, metadata, piecewise=entry.descriptor
+            )
+        finally:
+            for wrapper, original in zip(wrappers, original_pools, strict=True):
+                wrapper.graph_pool = original
+        self.runner.synchronize()
+        entries = self._piecewise_entries(entry.descriptor)
+        if not entries or any(cache[entry.descriptor].aclgraph is None for cache in entries):
+            raise RuntimeError("Ascend GR Decode did not capture the PIECEWISE graph")
+        logger.info(
+            "Ascend GR captured %d Decode subgraphs for B=%d W=%d", len(entries), batch, width
+        )
 
     def _capture_prefill_graphs(self):
         for total, batch in self.bsnd_specs:
             self._capture_prefill("BSND", total, batch)
+        # TND replays use the same serving stream. Start with the largest
+        # bucket so later captures can reuse its fixed-address FIA scratch.
+        shared_workspaces: list[torch.Tensor] = []
         for total in reversed(self.buckets):
             if (total + self.max_batch - 1) // self.max_batch <= self.max_kvlen:
-                self._capture_prefill("TND", total, min(total, self.max_batch))
+                self._capture_prefill(
+                    "TND", total, min(total, self.max_batch), shared_workspaces=shared_workspaces
+                )
 
     def _capture(self, entry, metadata):
         capture_stream = self.capture_stream
@@ -313,7 +441,9 @@ class AscendGraphManager:
         self._capture(entry, metadata)
         self.decode[(batch, width)] = entry
 
-    def _capture_prefill(self, layout, total, batch):
+    def _capture_prefill(
+        self, layout, total, batch, *, shared_workspaces: list[torch.Tensor] | None = None
+    ):
         cache = self.runner.kv_cache
         scratch_base = cache.num_blocks * cache.block_size
         scratch_slots = torch.arange(
@@ -330,6 +460,7 @@ class AscendGraphManager:
             scratch_slots,
             table,
             self.max_kvlen,
+            shared_workspaces=shared_workspaces,
         )
         lengths = [total // batch + (i < total % batch) for i in range(batch)]
         starts = [0]
@@ -367,6 +498,20 @@ class AscendGraphManager:
                 "ACL Graph task update failed; restart the worker"
             ) from self._task_update_error
         if isinstance(metadata, BeamDecodeMetadata):
+            entry = self.piecewise
+            if entry is not None and self.piecewise_shape == (
+                metadata.prefix_lens.numel(),
+                ids.numel() // metadata.prefix_lens.numel(),
+            ):
+                entry.ids.copy_(ids)
+                entry.positions.copy_(positions)
+                hidden = self.runner._forward_hidden(
+                    entry.ids, entry.positions, metadata, piecewise=entry.descriptor
+                )
+                if not self.replays["piecewise_decode"]:
+                    logger.info("Ascend GR is replaying PIECEWISE Decode subgraphs")
+                self.replays["piecewise_decode"] += 1
+                return hidden
             return self._replay_decode(ids, positions, metadata)
         return self._replay_prefill(ids, positions, metadata)
 
@@ -511,8 +656,9 @@ class AscendGraphManager:
 
     def status(self):
         return {
-            "mode": "acl_graph" if self.decode or self.prefill else "eager",
+            "mode": "acl_graph" if self.decode or self.prefill or self.piecewise else "eager",
             "decode_shapes": sorted(self.decode),
+            "piecewise_decode_shape": self.piecewise_shape if self.piecewise else None,
             "prefill_shapes": sorted(self.prefill),
             "replays": dict(self.replays),
             "decode_fallbacks": dict(self.decode_fallbacks),
@@ -520,10 +666,17 @@ class AscendGraphManager:
         }
 
     def close(self):
-        if self.decode or self.prefill:
+        if self.decode or self.prefill or self.piecewise:
             self.runner.synchronize()
             for entry in (*self.decode.values(), *self.prefill.values()):
                 entry.graph.reset()
+        if self.piecewise is not None:
+            descriptor = self.piecewise.descriptor
+            for entries in self._piecewise_entries(descriptor):
+                graph = entries.pop(descriptor).aclgraph
+                if graph is not None:
+                    graph.reset()
+            self.piecewise = None
         self.decode.clear()
         self.prefill.clear()
         self.pool = self.capture_stream = self.update_stream = None

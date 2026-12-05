@@ -194,10 +194,10 @@ class AscendBeamRuntime:
             + self.beam_execution.suffix_memory_bytes(self.beam_workspace.max_batch_size)
         )
 
-    def profile_prefill_graph_memory(self) -> int:
-        if self.graph_manager is None or not self.graph_manager.buckets:
+    def profile_graph_memory(self) -> int:
+        if self.graph_manager is None:
             return 0
-        return self.graph_manager.profile_prefill_bytes(self.native.get_kv_cache_spec())
+        return self.graph_manager.profile_graph_bytes(self.native.get_kv_cache_spec())
 
     def graph_statistics(self):
         graph = self.graph_manager
@@ -247,7 +247,10 @@ class AscendBeamRuntime:
             self._causal_mask = create_causal_mask(self.device)
         return self._causal_mask
 
-    def _forward_hidden(self, input_ids, position_ids, metadata):
+    def _forward_hidden(
+        self, input_ids, position_ids, metadata, *, piecewise=None, compile_only=False
+    ):
+        from vllm.config import CUDAGraphMode
         from vllm_ascend.ascend_forward_context import set_ascend_forward_context
 
         model = self.get_model()
@@ -256,8 +259,13 @@ class AscendBeamRuntime:
             dict.fromkeys(self.kv_cache.caches, metadata),
             self.vllm_config,
             num_tokens=len(input_ids),
+            num_actual_tokens=len(input_ids) if piecewise is not None else None,
             model_instance=model,
-            skip_compiled=True,
+            aclgraph_runtime_mode=(
+                CUDAGraphMode.PIECEWISE if piecewise is not None else CUDAGraphMode.NONE
+            ),
+            batch_descriptor=piecewise,
+            skip_compiled=piecewise is None and not compile_only,
         ):
             return model(
                 input_ids=input_ids,

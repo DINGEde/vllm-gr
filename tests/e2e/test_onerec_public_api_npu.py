@@ -416,12 +416,19 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
 
     if not graph:
         return
-    # Keep native graph policy and GR Prefill replay enabled while disabling
-    # the GR Decode capture used by the next comparison.
+    # Exercise the native piecewise path while keeping GR Prefill and leaving
+    # the Beam FULL Decode graph disabled.
     config.update(beam_graph_enabled=False, decode_graph_batch_size=2)
     with (
         GRLLM(
-            attention_config={"backend": "CUSTOM"}, gr=config, **engine_kwargs, enforce_eager=False
+            attention_config={"backend": "CUSTOM"},
+            gr=config,
+            **engine_kwargs,
+            enforce_eager=False,
+            compilation_config={
+                "cudagraph_mode": "FULL_AND_PIECEWISE",
+                "cudagraph_capture_sizes": [_BEAM_WIDTH, 2 * _BEAM_WIDTH],
+            },
         ) as llm,
     ):
         native_before = llm.collective_rpc("get_gr_beam_graph_runtime_stats")[0]
@@ -439,16 +446,16 @@ def _run_npu_e2e(work_dir: Path, *, graph: bool = False) -> None:
         )
         assert not native_after["beam_graph_enabled"]
         assert native_after["full_dispatches"] == native_before["full_dispatches"] == 0
-        assert native_after["fallbacks"] - native_before["fallbacks"] == 2
+        assert native_after["fallbacks"] == native_before["fallbacks"]
         assert (
-            native_after["fallback_reasons"].get("graph_disabled", 0)
-            - native_before["fallback_reasons"].get("graph_disabled", 0)
+            native_after["replays"]["piecewise_decode"]
+            - native_before["replays"]["piecewise_decode"]
             == 2
         )
         for event in native_trace:
             assert event["enforce_eager"] is False
             if event["stage"]:
-                assert event["runtime_mode"] == "NONE"
+                assert event["runtime_mode"] == "PIECEWISE"
 
     config.update(beam_graph_enabled=True, decode_graph_batch_size=2)
     with (

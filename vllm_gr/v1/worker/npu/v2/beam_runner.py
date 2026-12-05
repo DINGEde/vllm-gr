@@ -8,6 +8,7 @@ import torch
 from vllm.v1.outputs import ModelRunnerOutput
 
 from vllm_gr.constraints.backend import ConstraintMetadata
+from vllm_gr.platforms.ascend.decode import engine_mode
 from vllm_gr.v1.attention.backends.ascend_v2 import BeamDecodeMetadata
 from vllm_gr.v1.beam.dispatch import (
     GR_RETIRE_OUTPUT_ATTR,
@@ -77,6 +78,8 @@ class AscendBeamExecution:
         self._temperatures = None
         self._prefix_lens = None
         self._decode_positions: tuple[torch.Tensor, ...] = ()
+        self._decode_step_tensor = None
+        self._beam_slots = None
         self._prompt_block_rows = ()
         self._decode_block_table = None
         self.trie_ids: tuple[int, ...] = ()
@@ -280,11 +283,24 @@ class AscendBeamExecution:
             for req_id, prompt_len in zip(view.request_ids, view.num_prompt_tokens_by_request)
         )
         table = self._refresh_prompt_table(rows)
+        step_tensor = beam_slots = None
+        if engine_mode(runner.vllm_config) == "xllm":
+            if self._decode_step_tensor is None:
+                self._decode_step_tensor = torch.empty(1, dtype=torch.int32, device=runner.device)
+                self._beam_slots = torch.arange(
+                    runner.beam_workspace.max_batch_size, dtype=torch.int32, device=runner.device
+                )
+            self._decode_step_tensor.fill_(step + 1)
+            step_tensor = self._decode_step_tensor
+            assert self._beam_slots is not None
+            beam_slots = self._beam_slots[:batch]
         attn = BeamDecodeMetadata(
             table,
             self._prefix_lens,
             self.suffix.caches,
             step,
+            step_tensor=step_tensor,
+            beam_slots=beam_slots,
             prefix_lens_cpu=tuple(view.num_prompt_tokens_by_request),
         )
         tokens = self.beams.latest_token_ids.reshape(-1).contiguous()
