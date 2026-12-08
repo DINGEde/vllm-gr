@@ -85,6 +85,8 @@ for module_name in (
     "vllm_gr.platforms.ascend.config_compat",
     "vllm_gr.v1.worker.npu.startup_patch",
     "vllm_gr.v1.worker.npu.kv_layout_patch",
+    "vllm_gr.v1.worker.npu.v2.kv_cache",
+    "vllm_gr.v1.worker.npu.v2.runner",
 ):
     assert module_name not in sys.modules, module_name
 
@@ -208,6 +210,8 @@ blocked = (
     "vllm_gr.platforms.ascend.spawn_patch",
     "vllm_gr.v1.worker.npu.startup_patch",
     "vllm_gr.v1.worker.npu.kv_layout_patch",
+    "vllm_gr.v1.worker.npu.v2.kv_cache",
+    "vllm_gr.v1.worker.npu.v2.runner",
 )
 
 def reject_ascend(event, args):

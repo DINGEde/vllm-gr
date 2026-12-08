@@ -9,6 +9,13 @@ the upstream vLLM defaults.
 For CUDA workloads, see the [GPU performance tuning guide](gpu_tuning.md)
 to choose settings and device-specific starting points.
 
+Set `gr.beam_only: true` for a deployment that exclusively serves GR Beam
+requests. This requires a configured Beam width. The engine rejects ordinary
+generation requests in this mode, and the Ascend V2 worker skips native
+sampler profiling during startup. Beam warmup and KV memory profiling still
+run. The default is `false`, which preserves ordinary generation and native
+sampler profiling.
+
 ## Load and override a configuration
 
 ### Example
@@ -142,25 +149,9 @@ integration's worker-decision default before that validation.
 
 ## ModelRunner selection
 
-The vLLM ModelRunner executes model work on the device. With
-`VLLM_USE_V2_MODEL_RUNNER` unset, vLLM chooses **ModelRunner V2 on CUDA**
-when the configuration supports it and falls back to **V1** otherwise.
-GR defaults to **ModelRunner V1 on Ascend NPU**. To override the default,
-set the variable before importing vLLM or starting the CLI.
-
-| Runner | Environment setting | Beam deployment |
-| --- | --- | --- |
-| [ModelRunner V2](../design/module/model_runner_v2.md) | `VLLM_USE_V2_MODEL_RUNNER=1` | Explicit selection on CUDA. Unsupported configurations fail startup. |
-| ModelRunner V1 | `VLLM_USE_V2_MODEL_RUNNER=0` | Required on Ascend NPU and available on CUDA |
-
-GR normalizes explicit boolean spellings before native parsing.
-An explicitly empty value is equivalent to `0`. Restart the process after
-changing the selection.
-
-Some logs and tests call the GR execution path "Beam Search V1". That path
-can use either ModelRunner on CUDA within the supported scope. The names
-`constraint_table_v1` and `constraint_table_v2` refer to the
-[catalog artifact layout](constraint_tables.md#build).
+The Python and CLI entry points use [CUDA ModelRunner V2](../design/module/model_runner_v2.md)
+on CUDA and the vendor ModelRunner V2 on Ascend with vLLM-Ascend 0.34.0rc1.
+Remove the legacy `VLLM_USE_V2_MODEL_RUNNER` override from launch scripts.
 
 ## Beam settings
 
@@ -221,7 +212,10 @@ and [token budgets](#batch-sizes-and-token-budgets) apply.
 
 Use a unimodal recommendation decoder with a uniform layer layout. Run in
 FP16 or BF16 with asynchronous scheduling and TP/PP/DP/DCP/PCP all equal to
-one. The logical Beam batch size is 1 through 8.
+one. The logical Beam batch size is 1 through 8, subject to
+`max-num-active-seqs` when set. With `VLLM_ENABLE_STARTUP_PLAN=1`, Ascend GR
+keys its automatic KV budget by the effective Beam batch limit and the GR
+memory budget version. Changing that limit triggers new profiling.
 
 ### Full-vocabulary generation
 
@@ -233,11 +227,8 @@ Beam width and increase `gr.max_decode_steps` up to 6. A request's `max_tokens`
 selects its length within that capacity; raising the capacity does not lengthen
 shorter requests.
 
-Capacities above three require known positive KV-head geometry that fits the
-native `SelectUnsharedKV` 95 KiB buffer per K/V copy. Startup validates the
-configured maximum even if a request is shorter. For example, 64 KV heads with
-head dimension 128 fit five tokens but not six; eight KV heads fit six.
-Reduce `gr.max_decode_steps` if this check rejects your configuration. See
+The Ascend V2 runner reorders suffix KV in workspace buffers sized for the
+configured capacity. See
 [Ascend validation scope](../design/feature/npu_decode_execution.md#validation)
 for the measured model geometry and
 [candidate scores](../design/feature/npu_decode_execution.md#candidate-selection)
@@ -255,7 +246,7 @@ gr:
 ```
 
 Use the checkpoint's SID prompt, including its SID-begin marker when required.
-This option is disabled by default and requires Ascend ModelRunner V1,
+This option is disabled by default and requires the Ascend GR runner,
 worker decisions, `gr.constraint_mode: none`, and `gr.max_decode_steps <= 3`.
 The tokenizer must define
 the `<s_a_N>`, `<s_b_N>`, and `<s_c_N>` token families.

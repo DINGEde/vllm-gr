@@ -24,10 +24,9 @@ class AscendGRPlatform(GRPlatform, NPUPlatform):
     backend_id = "ascend"
     vendor_distribution = "vllm-ascend"
     beam_attention_backend_cls = (
-        "vllm_gr.v1.attention.backends.ascend.beam_attn.AscendBeamAttentionBackend"
+        "vllm_gr.v1.attention.backends.ascend_v2.AscendBeamAttentionBackend"
     )
     canonical_constraint_backend = "npu"
-    default_use_v2_model_runner = False
     default_worker_decision = True
     supports_unconstrained = True
     supports_dynamic_width = True
@@ -40,6 +39,11 @@ class AscendGRPlatform(GRPlatform, NPUPlatform):
         from .environment import check_ascend_environment
 
         return check_ascend_environment(require_npu_platform=True)
+
+    def check_cli_environment(self) -> dict[str, str]:
+        from .environment import check_fla_runtime
+
+        return {**self.check_environment(), **check_fla_runtime()}
 
     def prepare_gr_engine(self) -> int:
         from .spawn_patch import apply_npu_spawn_patch
@@ -66,8 +70,6 @@ class AscendGRPlatform(GRPlatform, NPUPlatform):
 
         gr = GRConfig.from_vllm_config(config)
         if gr.beam_max_width is not None or gr.attention_backend is GRAttentionBackend.CUSTOM:
-            if getattr(config, "use_v2_model_runner", False):
-                raise ValueError("NPU GR requires ModelRunner V1; set VLLM_USE_V2_MODEL_RUNNER=0")
             self.validate_gr_request(config, None)
         # Native plugin initialization can replace the process entrypoint again.
         from vllm.v1.engine.core import EngineCoreProc
@@ -96,13 +98,10 @@ class AscendGRPlatform(GRPlatform, NPUPlatform):
 
     def validate_gr_request(self, config, request) -> None:
         from vllm_gr.config import GRConfig
-        from vllm_gr.v1.beam.admission import beam_limits
 
         from .admission import validate_npu_device_config
 
-        validate_npu_device_config(
-            beam_limits(config, platform=self), GRConfig.from_vllm_config(config), request
-        )
+        validate_npu_device_config(GRConfig.from_vllm_config(config), request)
 
     def get_v1_prefill_graph_runner_cls(self) -> type[BasePrefillGraphRunner]:
         from vllm_gr.v1.worker.npu.npu_prefill_graph_runner import NPUPrefillGraphRunner

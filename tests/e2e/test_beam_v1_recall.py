@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 
-"""Gate Beam V1 Recall against fixed OneRec samples."""
+"""Gate native CUDA Beam Recall against fixed OneRec samples."""
 
 import os
 import shutil
@@ -137,13 +137,15 @@ def test_beam_v1_recall(tmp_path: Path) -> None:
         **os.environ,
         "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
         "VLLM_GR_TARGET_DEVICE": "cuda",
-        "VLLM_USE_V2_MODEL_RUNNER": "0",
         "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
         "V1_RECALL_DIAGNOSTICS": "1",
     }
+    env.pop("VLLM_USE_V2_MODEL_RUNNER", None)
     memory_args = []
     if memory := os.environ.get("V1_RECALL_GPU_MEMORY_UTILIZATION"):
         memory_args = ["--gpu-memory-utilization", memory]
+    prefill_buckets = os.environ.get("V1_RECALL_PREFILL_TOKEN_BUCKETS", "").split()
+    bucket_args = ["--prefill-token-buckets", *prefill_buckets] if prefill_buckets else []
     started = time.monotonic()
 
     def write_seconds(path: Path, start: float) -> None:
@@ -170,6 +172,7 @@ def test_beam_v1_recall(tmp_path: Path) -> None:
                     "--model-revision",
                     revision,
                     *memory_args,
+                    *bucket_args,
                     "--dataset-path",
                     str(dataset),
                     "--catalog-path",
@@ -205,7 +208,14 @@ def test_beam_v1_recall(tmp_path: Path) -> None:
 
     def compare(count: int) -> tuple[dict[str, Any], list[str]]:
         write_seconds(output_dir / "total_wall_seconds.txt", started)
-        result, failures = write_summary(output_dir, count, baseline)
+        result, failures = write_summary(
+            output_dir, count, baseline, prefill_bucket_grid=",".join(prefill_buckets) or None
+        )
+        assert all(
+            task["graph_runtime"].get("stats_api") == "native_v2"
+            for run in result["runs"]
+            for task in run["tasks"].values()
+        ), "Recall gate requires native ModelRunner V2 graph statistics"
         return result, failures
 
     if repeats == 1:

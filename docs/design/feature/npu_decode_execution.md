@@ -26,10 +26,10 @@ selects the winners, their parent indices identify the histories needed by the
 next Decode.
 
 When prefix-cache hits differ across requests, Ascend can pack the Prefill
-rows in a different order from the Beam session. The stage runner maps native
-last-token indices back to their request IDs before selecting candidates.
-Before Decode expands the winners, the worker aligns native request rows,
-including their prompt KV block tables and computed lengths, with the session.
+rows in a different order from the Beam session. The V2 runner looks up
+last-token indices by request ID and selects Prefill logits in session order.
+Decode uses that same order for prompt block tables, prefix lengths, positions
+and the winning tokens.
 
 ### Attention backend selection
 
@@ -165,7 +165,7 @@ show how to compare outputs on an Ascend device and check graph replay.
 
 ## Validation
 
-The experimental full-vocabulary path has five- and six-token model validation
+The 0.30 experimental full-vocabulary path has five- and six-token model validation
 for Qwen3-0.6B-OneRecVocab BF16, B=1/W=128, eight KV heads, head dimension 128,
 ModelRunner V1, and eager and FULL Decode Graph execution. This does not
 establish support for other model geometries or arbitrary generation horizons.

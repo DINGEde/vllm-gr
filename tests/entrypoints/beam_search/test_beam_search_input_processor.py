@@ -83,6 +83,7 @@ def _make_engine(
         ),
         model_config=SimpleNamespace(max_model_len=32, is_encoder_decoder=False),
         scheduler_config=SimpleNamespace(max_num_batched_tokens=32, async_scheduling=True),
+        watermark_config=None,
         parallel_config=parallel_config
         or SimpleNamespace(
             data_parallel_size=1, data_parallel_size_local=1, local_engines_only=False
@@ -94,16 +95,15 @@ def _make_engine(
     native.vllm_config = config
     native.model_config = config.model_config
     native.generation_config_fields = {}
-    # 0.30 renders raw prompts through Renderer, not InputPreprocessor.
-    # Keep native prompt parsing and request construction; only token rendering
-    # is stubbed so these metadata/routing tests need no model or tokenizer.
+    # Keep native prompt parsing and request construction. Stub the rendering
+    # and model-specific validation so no model or tokenizer is needed.
     native.renderer = SimpleNamespace(
         tokenizer=None,
         get_eos_token_id=lambda: 2,
         default_cmpl_tok_params=TokenizeParams(max_total_tokens=32),
         render_cmpl=lambda prompts, params: [tokens_input(p["prompt_token_ids"]) for p in prompts],
     )
-    native._validate_params = lambda *args: None
+    native._validate_params = lambda *args: False
     native._validate_lora = lambda *args: None
     native._validate_model_inputs = lambda *args: None
     return SimpleNamespace(
@@ -983,7 +983,7 @@ def test_npu_unconstrained_request_enforces_supported_generation_length(
     canonical["gr"]["max_decode_steps"] = 6
     engine = _make_engine(additional_config={"vllm_gr": canonical})
     engine.vllm_config.device_config = SimpleNamespace(device="npu")
-    engine.vllm_config.model_config.get_num_kv_heads = lambda parallel: 8
+    engine.vllm_config.model_config.get_num_kv_heads = lambda parallel: 64
     engine.vllm_config.model_config.get_head_size = lambda: 128
     publish_test_limits(engine.vllm_config, "npu")
     process_inputs = Mock(wraps=engine.input_processor.process_inputs)
@@ -1006,27 +1006,6 @@ def test_npu_unconstrained_request_enforces_supported_generation_length(
             prepare()
         process_inputs.assert_not_called()
 
-    engine.submit_gr_session.assert_not_called()
-
-
-@pytest.mark.l1  # type: ignore[misc]
-@pytest.mark.parametrize("online", [False, True])  # type: ignore[misc]
-def test_npu_extended_capacity_rejects_unsafe_kv_geometry_before_submission(online: bool) -> None:
-    canonical = _canonical_gr_config(enabled=False, backend="npu")
-    canonical["gr"]["max_decode_steps"] = 6
-    engine = _make_engine(additional_config={"vllm_gr": canonical})
-    engine.vllm_config.device_config = SimpleNamespace(device="npu")
-    engine.vllm_config.model_config.get_num_kv_heads = lambda parallel: 64
-    engine.vllm_config.model_config.get_head_size = lambda: 128
-    publish_test_limits(engine.vllm_config, "npu")
-
-    with pytest.raises(BeamSearchRequestError, match="SelectUnsharedKV 95 KiB buffer"):
-        _prepare_request(
-            engine,
-            [1, 2],
-            BeamSearchParams(beam_width=2, max_tokens=3, ignore_eos=True),
-            online=online,
-        )
     engine.submit_gr_session.assert_not_called()
 
 

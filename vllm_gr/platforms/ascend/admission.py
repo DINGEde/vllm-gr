@@ -18,14 +18,12 @@ from vllm_gr.platforms.errors import GRDeviceRequestError
 
 if TYPE_CHECKING:
     from vllm_gr.config import GRConfig
-    from vllm_gr.v1.beam.admission import BeamLimits
     from vllm_gr.v1.beam.batch_contracts import BeamBatchRequest
 
 
 # Full-vocabulary Beam has its own validated horizon. SID projection and
 # Constraint Table generation retain their independent three-stage contract.
 NPU_UNCONSTRAINED_MAX_GENERATED_TOKENS = 6
-_NPU_KV_REORDER_BUFFER_BYTES = 95 * 1024
 
 
 def local_kv_geometry(config: Any) -> tuple[int | None, int | None]:
@@ -36,43 +34,13 @@ def local_kv_geometry(config: Any) -> tuple[int | None, int | None]:
         head_size = model.get_head_size()
     except (AttributeError, TypeError, ValueError):
         return None, None
-    if type(heads) is not int or type(head_size) is not int:
+    if type(heads) is not int or heads < 1 or type(head_size) is not int or head_size < 1:
         raise ValueError("NPU unconstrained beam_search requires positive integer KV-head geometry")
     return heads, head_size
 
 
-def _validate_extended_unconstrained_kv_capacity(limits: BeamLimits, capacity: int) -> None:
-    """Keep newly admitted suffixes within the native KV reorder buffer."""
-    heads, head_size = limits.local_kv_heads, limits.head_size
-    if heads is None or head_size is None:
-        raise ValueError(
-            "NPU unconstrained beam_search above three tokens requires model KV-head geometry"
-        )
-    if type(heads) is not int or heads < 1 or type(head_size) is not int or head_size < 1:
-        raise ValueError("NPU unconstrained beam_search requires positive integer KV-head geometry")
-    # SelectUnsharedKV divides its 95 KiB region by head size when tiling,
-    # but copies the full configured suffix for every selected head. FP16
-    # and BF16 both occupy two bytes. Check pool capacity even for shorter
-    # requests; request.max_tokens does not change the physical KV stride.
-    tile_heads = _NPU_KV_REORDER_BUFFER_BYTES // 2 // head_size
-    copy_bytes = min(heads, tile_heads) * capacity * head_size * 2
-    if tile_heads == 0 or copy_bytes > _NPU_KV_REORDER_BUFFER_BYTES:
-        raise ValueError(
-            "NPU unconstrained beam_search configured KV suffix exceeds "
-            "the SelectUnsharedKV 95 KiB buffer; reduce beam.max_decode_steps "
-            "or use a model with fewer KV heads or a smaller head size"
-        )
-
-
-def _validate_runner_generation(generation: str) -> None:
-    if generation != "v1":
-        raise ValueError(
-            "NPU unconstrained beam_search requires ModelRunner V1; set VLLM_USE_V2_MODEL_RUNNER=0"
-        )
-
-
 def validate_npu_device_config(
-    limits: BeamLimits, gr_config: GRConfig, request: BeamBatchRequest | None = None
+    gr_config: GRConfig, request: BeamBatchRequest | None = None
 ) -> None:
     """Validate NPU deployment and request capabilities before allocation."""
     parent_widths = gr_config.deployment.candidate_width
@@ -84,7 +52,6 @@ def validate_npu_device_config(
     ):
         raise ValueError("independent per-step candidate_width schedules require CUDA")
     if unconstrained:
-        _validate_runner_generation(limits.runner_generation)
         # Keep admission bounded to the validated decision/KV/graph horizon;
         # this does not admit CUDA's arbitrary generation horizons.
         if gr_config.beam_max_decode_steps > NPU_UNCONSTRAINED_MAX_GENERATED_TOKENS or (
@@ -95,8 +62,6 @@ def validate_npu_device_config(
                 "NPU unconstrained beam_search supports "
                 f"1..{NPU_UNCONSTRAINED_MAX_GENERATED_TOKENS} generated tokens"
             )
-        if gr_config.beam_max_decode_steps > 3:
-            _validate_extended_unconstrained_kv_capacity(limits, gr_config.beam_max_decode_steps)
         # Public matching schedules describe K == W at each stage. Their
         # maximum is workspace capacity, not a fixed K for dynamic requests.
         # Keep the fixed-width check for internal scalar configurations and

@@ -107,7 +107,8 @@ Risk: `high`; process roles: `api_server`
 The serving frontend adapts native OpenAI-compatible Beam requests to
 grouped sessions. The startup verifier checks the Beam dispatch, Chat and
 Completion sampling bindings and the Completion `vllm_xargs` schema for
-integer lists. An incomplete binding or mismatched schema triggers repair.
+integer lists. It also checks the preflight and both render wrappers used to
+count prompt rows before admission. An incomplete binding or mismatched schema triggers repair.
 See the [HTTP Beam contract](../serving/completions.md).
 
 ### GR-PATCH-005 — EngineArgs Configuration Override
@@ -140,6 +141,10 @@ Owner: `vllm_gr/v1/engine/core_client.py, core_client_patch.py, beam_session_cli
 
 Installer: `vllm_gr.patch.install_engine_session_hooks`
 
+When frontend queue limits are enabled, `OutputProcessor` counts extra Beam
+members alongside native requests. The finish and abort hooks release their
+queue usage before native admission statistics are published.
+
 Risk: `critical`; process roles: `main`, `api_server`
 
 Client extensions submit a whole Beam session and route its wait, abort and
@@ -171,14 +176,19 @@ Installer: `vllm_gr.v1.engine.engine_core_patch.apply_engine_core_request_patche
 With `gr.user_kv.enabled`, the constructor also checks static requirements
 before native startup, including for direct EngineCore callers. After Worker
 readiness, `vllm_gr/v1/engine/user_kv_init.py` checks native KV storage and
-binds the directory with the Ascend policy for exact TND Prefill and xllm
-Beam Decode FULL captures at B=1.
+binds the directory with the Ascend V2 policy for exact TND Prefill and xllm
+Beam Decode FULL captures at B=1. The policy reads bounds and shapes from live
+graphs. A shape or binding miss for a managed request produces a terminal
+failure receipt with zero sampled tokens. Already issued stages drain before
+Worker retirement releases the session.
 
 Risk: `critical`; process roles: `engine_core`
 
 EngineCore admits grouped submissions and routes their terminal results and
 retirement acknowledgements. Native socket dispatch and output collection must
 keep ordinary requests progressing alongside GR work.
+The native pause methods reject a cache clear while keeping an active GR
+session before changing the pause state.
 
 Worker readiness records the Backend/Impl classes constructed by native Attention
 and each Impl's resolved decode mode. The runner validates these pairs without
@@ -208,50 +218,6 @@ Scheduling attaches Beam stage and retirement metadata to native scheduler
 outputs. Logical token accounting and outstanding worker receipts must agree
 before the next owner can be admitted.
 
-### GR-PATCH-022 — Prefix-cache hash memoization
-
-Scope: `core`; backend ID: `null`
-
-Owner: `vllm_gr/v1/core/kv_cache_utils.py`
-
-Installer: `vllm_gr.v1.core.kv_cache_utils.apply_kv_hash_memo_patch`
-
-Risk: `high`; process roles: `engine_core`
-
-Bounded per-process memoization avoids hashing identical prefix blocks and
-prompts repeatedly. Reinstallation checks the wrappers and the EngineCore
-binding that constructs the hasher.
-
-### GR-PATCH-011 - CUDA array staging
-
-Scope: `backend`; backend ID: `cuda`
-
-Owner: `vllm_gr/v1/worker/cuda/numpy_staging.py`
-
-Installer: `vllm_gr.v1.worker.cuda.numpy_staging.install_numpy_staging`
-
-`CudaGRWorker` retains native V2 buffer objects and installs bulk NumPy staging.
-The native Worker and Runner execution classes are unchanged; GR execution is
-implemented by subclasses. The staging hook preserves asynchronous transfer
-lifetime and handles received read-only arrays.
-
-Risk: `high`; process roles: `gpu_worker`
-
-### GR-PATCH-012 - Ascend stage projection updates
-
-Scope: `backend`; backend ID: `ascend`
-
-Owner: `vllm_gr/v1/worker/npu/stage_projection.py`
-
-Installer: `vllm_gr.v1.worker.npu.stage_projection.install_npu_stage_weight_update_hooks`
-
-Weight-update wrappers are installed on `AscendGRWorker`. Model loading attaches
-the fixed-address projection to each logits processor instance. Invalidation
-precedes native weight writes; refresh follows finalization and synchronization.
-Native NPU Worker and Runner execution classes are unchanged.
-
-Risk: `high`; process roles: `npu_worker`
-
 ### GR-PATCH-015 — Sliced Vocabulary Projection
 
 Scope: `core`; backend ID: `null`
@@ -259,6 +225,10 @@ Scope: `core`; backend ID: `null`
 Owner: `vllm_gr/v1/worker/sliced_logits_patch.py`
 
 Installer: `vllm_gr.v1.worker.sliced_logits_patch.apply_sliced_logits_patch`
+
+CUDA Beam Prefill and Decode enter the vocabulary window scope for their
+logits projection. Ordinary generation calls the native full-vocabulary
+projection and sampler.
 
 Risk: `medium`; process roles: `worker`
 
@@ -281,21 +251,6 @@ Ascend subprocesses must use a compatible start method when the parent has
 initialized the device. The Ascend integration installs spawn protection before
 native Worker initialization.
 
-### GR-PATCH-018 — Ascend Penalties Warmup OOM Guard
-
-Scope: `backend`; backend ID: `ascend`
-
-Owner: `vllm_gr/v1/worker/npu/startup_patch.py`
-
-Installer: `vllm_gr.v1.worker.npu.startup_patch.apply_penalties_warmup_oom_guard`
-
-Risk: `medium`; process roles: `npu_worker`
-
-Ascend warmup can allocate penalty tensors that exceed available memory. The
-[NPU startup hook](../../vllm_gr/v1/worker/npu/startup_patch.py) handles the
-warmup allocation failure while preserving other execution errors.
-The inventory lists no behavioural test for this guard.
-
 ### GR-PATCH-019 — Ascend additional_config Sanitizer
 
 Scope: `backend`; backend ID: `ascend`
@@ -315,39 +270,24 @@ construction. Worker startup also refreshes the filter's native bindings.
 
 Scope: `backend`; backend ID: `ascend`
 
-Owner: `vllm_gr/v1/worker/npu/kv_layout_patch.py`
+Owner: `vllm_gr/v1/worker/npu/v2/kv_cache.py`
 
-Installer: `vllm_gr.v1.worker.npu.kv_layout_patch.apply_npu_contiguous_kv_cache_patch`
+Installer: `vllm_gr.v1.worker.npu.v2.kv_cache.install_beam_kv_allocation_policy`
+
+`AscendGRModelRunner.initialize_kv_cache` installs the policy before the
+vendor V2 runner allocates its Beam KV cache. The policy wraps
+`vllm_ascend.worker.v2.attn_utils.requires_contiguous_pa_kv_cache`.
 
 Risk: `high`; process roles: `npu_worker`
 
-The [NPU cache layout patch](../../vllm_gr/v1/worker/npu/kv_layout_patch.py)
-lets eligible Ascend xllm Beam layers request contiguous prefix K/V at native
-allocation. Attention row selection is a separate reader (`select_beam_rows`)
-that checks layout, strides and format before using the paged block table.
-An unsuitable layout keeps the gather path.
+The [V2 cache policy](../../vllm_gr/v1/worker/npu/v2/kv_cache.py) selects the
+vendor's separate paged K/V allocation for GR Beam layers and preserves the
+native allocation decision for other layers. Graph capture reserves private
+padding pages and checks the padded KV length against the capture capacity.
 
 The contiguous Beam prefix policy accepts the exact `AscendBeamAttentionImpl`
 class. Other implementations and subclasses retain native allocation policy.
 This guard follows the Ascend backend selected through the native platform seam.
-
-### GR-PATCH-023 — Ascend Beam Decode Row Alignment
-
-Scope: `backend`; backend ID: `ascend`
-
-Owner: `vllm_gr/v1/worker/npu/npu_model_runner_patch.py`
-
-Installer: `vllm_gr.v1.worker.npu.npu_model_runner_patch.make_gr_decode_reorder`
-
-Risk: `high`; process roles: `npu_worker`
-
-The Ascend GR V1 subclass wraps `_may_reorder_batch` so native Decode request
-rows match the Beam session order before the runner prepares attention
-metadata. It removes any previous step's per-beam sampling view for the
-native reorder and moves request state with its KV pages. Input preparation
-rejects a mismatch before committing the native block table. Zero-token cleanup
-frames use native reordering after finished requests have been removed. The contract
-tests verify the upstream method signature and the order of these operations.
 
 ## Retired patches
 
@@ -360,5 +300,9 @@ installer and no entry in the checked list above.
 | `GR-PATCH-014` | `LMCache RequestTracker, ReqMeta, and LMCacheConnectorV1Impl` | Experimental LMCache integration removed; no supported version pin or vLLM 0.30 validation |
 | `GR-PATCH-017` | `NPUWorker.profile_memory in vllm_ascend.worker.worker or vllm_ascend.worker.worker_v1` | Removal condition met by the 0.30 upgrade; vllm-ascend 0.30.0rc2 replaced profile_memory with log_memory_stats, which reads the two allocator counters directly, and the installer found no native method to wrap on that runtime |
 | `GR-PATCH-020` | `vllm.config.ModelConfig.maybe_untie_word_embeddings` | Model-specific tied-embedding compatibility was retired with its deployment recipe |
-
 | `GR-PATCH-002` | `NPUWorker.init_device` | Replaced by direct initialization in the `AscendGRWorker` subclass |
+| `GR-PATCH-011` | NumPy array staging | vLLM 0.34 stages arrays and token buffers natively |
+| `GR-PATCH-012` | Ascend stage projection weight hooks | Ascend V2 owns graph teardown and projection refresh around native weight updates |
+| `GR-PATCH-018` | `penalties_triton_warmup` | Ascend V2 skips native sampler warmup for Beam-only deployments and keeps it for mixed serving |
+| `GR-PATCH-022` | Prefix-cache hash memoization | Native 0.34 hash chains keep frontend and EngineCore consistent |
+| `GR-PATCH-023` | Ascend V1 `NPUModelRunner._may_reorder_batch` | Ascend V2 selects Prefill logits and assembles Decode prefix tables in Beam session order |

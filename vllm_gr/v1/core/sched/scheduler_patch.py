@@ -104,6 +104,7 @@ def apply_scheduler_patch():
     """Install the native scheduler hooks for Beam dispatch and completion."""
     from vllm.v1.core.sched.scheduler import Scheduler
 
+    from vllm_gr.config import GRConfig
     from vllm_gr.v1.beam.batch_contracts import GRAdmissionError
     from vllm_gr.v1.beam.dispatch import GR_STAGE_OUTPUT_ATTR
     from vllm_gr.v1.core.sched.beam_async_scheduler import (
@@ -131,6 +132,11 @@ def apply_scheduler_patch():
         @wraps(original_add_request)
         def patched_add_request(self, request):
             batch_request = getattr(request, "gr_batch_request", None)
+            if (
+                batch_request is None
+                and GRConfig.from_vllm_config(self.vllm_config).deployment.beam_only
+            ):
+                raise GRAdmissionError("gr.beam_only accepts only GR Beam requests")
             sessions = getattr(self, "_gr_v1_sessions", {})
             if (batch_request is None and sessions) or (
                 batch_request is not None
@@ -474,10 +480,7 @@ def _patch_scheduler_update_from_output(scheduler_cls) -> None:
     @wraps(_original_update)
     def patched_update_from_output(self, scheduler_output, model_runner_output, *args, **kwargs):
         from vllm_gr.v1.beam.dispatch import GR_STAGE_OUTPUT_ATTR
-        from vllm_gr.v1.core.sched.beam_async_scheduler import (
-            consume_gr_retirement,
-            user_kv_admission_failure_to_finalize,
-        )
+        from vllm_gr.v1.core.sched.beam_async_scheduler import consume_gr_retirement
 
         retired_session = consume_gr_retirement(self, scheduler_output, model_runner_output)
         gr_stages = getattr(scheduler_output, GR_STAGE_OUTPUT_ATTR, {})
@@ -512,11 +515,16 @@ def _patch_scheduler_update_from_output(scheduler_cls) -> None:
             # A malformed active receipt is a request failure, not a native
             # sampled token. The normal finalizer clears remaining placeholders
             # only after drain and matching Worker release confirmation.
-            result = (
-                {}
-                if any(completion.error for completion in completions)
-                else _original_update(self, scheduler_output, model_runner_output, *args, **kwargs)
-            )
+            if any(completion.error for completion in completions):
+                for request_id, num_tokens in scheduler_output.num_scheduled_tokens.items():
+                    request = self.requests.get(request_id)
+                    if request is not None:
+                        request.num_in_flight_tokens -= num_tokens
+                result = {}
+            else:
+                result = _original_update(
+                    self, scheduler_output, model_runner_output, *args, **kwargs
+                )
         finally:
             native_update_ids.difference_update(added_update_ids)
             if not native_update_ids:
@@ -532,9 +540,9 @@ def _patch_scheduler_update_from_output(scheduler_cls) -> None:
 
         if retired_session is not None and retired_session.terminal_result_pending:
             updated_sessions.append(retired_session)
-        admission_failure = user_kv_admission_failure_to_finalize(self)
-        if admission_failure is not None:
-            updated_sessions.append(admission_failure)
+        owner = sessions.get(getattr(self, "_gr_owner", None))
+        if owner is not None and owner.terminal_result_pending and not owner.issued_stages:
+            updated_sessions.append(owner)
         for outputs in result.values():
             for output in outputs.outputs:
                 if output.request_id in dispatched_sessions:
