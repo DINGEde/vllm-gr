@@ -4,7 +4,7 @@
 
 import logging
 from functools import wraps
-from typing import Any
+from typing import Any, cast
 
 from vllm_gr.config import GRAttentionBackend, GRConfig
 
@@ -47,10 +47,8 @@ def initialize_gr_attention(runner: Any) -> None:
                     continue
                 # A backend can extend the vendor class directly when it must
                 # preserve the native builder and KV layout, as Ascend V2 does.
-                if (
-                    ".".join(backend.full_cls_name())
-                    != current_gr_platform.beam_attention_backend_cls
-                ):
+                backend_name = ".".join(cast(type[AttentionBackend], backend).full_cls_name())
+                if backend_name != current_gr_platform.beam_attention_backend_cls:
                     raise RuntimeError(
                         "GR CUSTOM attention misrouted a layer to a native attention backend"
                     )
