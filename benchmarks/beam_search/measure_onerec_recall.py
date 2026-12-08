@@ -10,7 +10,6 @@ import logging
 import math
 import os
 import platform
-import re
 import subprocess
 import tempfile
 import time
@@ -20,6 +19,7 @@ from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 
+import regex as re
 from packaging.version import Version
 
 from benchmarks.beam_search.compare_latency_ab import artifact_workload_digest
