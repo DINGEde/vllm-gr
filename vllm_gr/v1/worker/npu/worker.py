@@ -17,7 +17,8 @@ from vllm_gr.v1.worker.gr_gc import freeze_gc_after_warmup
 from vllm_gr.v1.worker.hot_update import reload_trie
 
 logger = init_logger(__name__)
-_KV_BUDGET_VERSION = 6
+# Invalidate startup plans that measured graph memory for the smaller Prefill grid.
+_KV_BUDGET_VERSION = 7
 
 
 class AscendGRWorker(NPUWorker):

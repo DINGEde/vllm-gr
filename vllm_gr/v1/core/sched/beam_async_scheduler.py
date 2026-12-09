@@ -110,12 +110,24 @@ def _session_priority_key(session: GRSessionState) -> tuple[int, float, str]:
     return request.priority, request.arrival_time, request.request_id
 
 
+def _owner_holds_native_kv(scheduler: Any, owner: GRSessionState) -> bool:
+    # Native async_kv_waiting only holds requests that have yet to allocate KV.
+    members = owner.request_ids
+    return any(
+        request.request_id in members
+        for queue in (scheduler.running, scheduler.kv_holding_waiting)
+        for request in queue
+    )
+
+
 def _admit_owner(scheduler: Any) -> GRSessionState | None:
     sessions = _sessions(scheduler)
     owner_id = getattr(scheduler, "_gr_owner", None)
     owner = None if owner_id is None else sessions.get(owner_id)
     if owner is not None and (
-        owner.issued_stages or owner.resource_status is not GRResourceStatus.RUNNING
+        owner.issued_stages
+        or owner.resource_status is not GRResourceStatus.RUNNING
+        or _owner_holds_native_kv(scheduler, owner)
     ):
         return owner
     waiting = (
@@ -138,7 +150,6 @@ def _admit_owner(scheduler: Any) -> GRSessionState | None:
     scheduler._gr_owner = session.session_id
     session.owner_generation = generation
     session.resource_status = GRResourceStatus.RUNNING
-    _progress(scheduler)
     return session
 
 
@@ -185,11 +196,22 @@ def _first_prefill_cache_pins(
         raise GRAdmissionError("Beam scheduling requires exactly one native KV cache group")
     pool = manager.block_pool
     block_size = scheduler.block_size
+    running_ids = {request.request_id for request in scheduler.running}
+    holding_ids = running_ids | {request.request_id for request in scheduler.kv_holding_waiting}
     pin_blocks: dict[int, KVCacheBlock] = {}
+    held_block_ids: set[int] = set()
     new_blocks = 0
     prefill_tokens = 0
     for request_id in owner.request_ids:
         request = scheduler.requests[request_id]
+        extent = cdiv(request.num_prompt_tokens + owner.max_decode_steps, block_size)
+        if request_id in holding_ids:
+            blocks = manager.get_blocks(request_id).blocks[0]
+            held = [block.block_id for block in blocks[:extent] if not block.is_null]
+            held_block_ids.update(held)
+            new_blocks += extent - len(held)
+            prefill_tokens += max(0, request.num_prompt_tokens - request.num_computed_tokens)
+            continue
         hit_tokens = 0
         hit_blocks: Sequence[KVCacheBlock] = ()
         if owner.user_kv is not None:
@@ -204,8 +226,7 @@ def _first_prefill_cache_pins(
             hit_blocks = cached[0]
         for block in hit_blocks:
             pin_blocks[block.block_id] = block
-        extent = request.num_prompt_tokens + owner.max_decode_steps
-        new_blocks += cdiv(extent, block_size) - hit_tokens // block_size
+        new_blocks += extent - hit_tokens // block_size
         prefill_tokens += request.num_prompt_tokens - hit_tokens
 
     budget = _prefill_token_budget(scheduler)
@@ -213,11 +234,17 @@ def _first_prefill_cache_pins(
         raise _PrefillBudgetExceeded(
             f"Beam batch Prefill needs {prefill_tokens} tokens with a scheduling budget of {budget}"
         )
-    watermark = manager.watermark_blocks if len(owner.request_ids) > 1 or scheduler.running else 0
-    if new_blocks + len(pin_blocks) + watermark > pool.num_gpu_blocks - 1:
+    static_watermark = manager.watermark_blocks if len(owner.request_ids) > 1 else 0
+    if new_blocks + len(held_block_ids | pin_blocks.keys()) + static_watermark > (
+        pool.num_gpu_blocks - 1
+    ):
         raise GRAdmissionError("Asynchronous scheduling batch exceeds the total native KV capacity")
-    if len(owner.request_ids) + len(scheduler.running) > scheduler.max_num_active_reqs:
+    waiting_count = sum(request_id not in running_ids for request_id in owner.request_ids)
+    if waiting_count + len(running_ids) > scheduler.max_num_active_reqs:
         return None
+    watermark = 0
+    if waiting_count:
+        watermark = manager.watermark_blocks if running_ids else static_watermark
     source = owner.user_kv.source if owner.user_kv is not None else None
     while (
         new_blocks + watermark + sum(block.ref_cnt == 0 for block in pin_blocks.values())
@@ -327,12 +354,16 @@ def gr_admission(scheduler: Any) -> Iterator[None]:
     pins: tuple[KVCacheBlock, ...] = ()
     issue = can_issue_gr_stage(scheduler, owner)
     first_prefill = issue and not owner.issued_stages
+    holds_native_kv = first_prefill and _owner_holds_native_kv(scheduler, owner)
     planned_user_kv = False
-    if first_prefill and scheduler.pause_state != PauseState.UNPAUSED:
+    if first_prefill and (
+        scheduler.pause_state == PauseState.PAUSED_ALL
+        or (scheduler.pause_state == PauseState.PAUSED_NEW and not holds_native_kv)
+    ):
         issue = False
     elif first_prefill:
         try:
-            if owner.user_kv is not None:
+            if owner.user_kv is not None and not holds_native_kv:
                 assert cache is not None
                 prompt_length = scheduler.requests[owner.request_ids[0]].num_prompt_tokens
                 cache.plan_prefill(owner.user_kv, prompt_length)
@@ -404,8 +435,14 @@ def gr_admission(scheduler: Any) -> Iterator[None]:
 def has_active_gr_sessions(scheduler: Any) -> bool:
     return any(
         session.status is not GRSessionStatus.WAITING
-        or session.resource_status is not GRResourceStatus.WAITING
-        or session.in_flight_stages
+        or session.resource_status not in (GRResourceStatus.WAITING, GRResourceStatus.RUNNING)
+        or session.issued_stages
+        or session.worker_resources_allocated
+        or session.terminal_result_pending
+        or (
+            session.resource_status is GRResourceStatus.RUNNING
+            and _owner_holds_native_kv(scheduler, session)
+        )
         for session in getattr(scheduler, "_gr_v1_sessions", {}).values()
     )
 

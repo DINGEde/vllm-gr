@@ -10,7 +10,10 @@ import torch
 pytestmark = [pytest.mark.l2, pytest.mark.npu_test]
 
 
-def test_prefill_graph_cached_kv_boundary_and_bsnd() -> None:
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("max_model_len", "enable_bsnd"), [(8192, True), (256, True), (256, False)]
+)
+def test_prefill_graph_cached_kv_boundary_and_bsnd(max_model_len: int, enable_bsnd: bool) -> None:
     pytest.importorskip("torch_npu")
     if not torch.npu.is_available():
         pytest.skip("Ascend NPU is unavailable")
@@ -25,16 +28,19 @@ def test_prefill_graph_cached_kv_boundary_and_bsnd() -> None:
     from vllm_gr.v1.worker.npu.v2.acl_graph import AscendGraphManager
 
     device = torch.device("npu")
+    batch_limit = 4 if enable_bsnd else 2
     gr = GRConfig(
         beam_graph_enabled=False,
         deployment=DeploymentOptions(
-            prefill_graph_enabled=True, prefill_token_buckets=(128, 512), beam_batch_sizes=(1, 2, 4)
+            prefill_graph_enabled=True,
+            prefill_token_buckets=(128, 512),
+            beam_batch_sizes=(1, 2, 4) if enable_bsnd else (1, 2),
         ),
     )
     config = SimpleNamespace(
         additional_config={},
-        model_config=SimpleNamespace(max_model_len=8192),
-        scheduler_config=SimpleNamespace(max_num_batched_tokens=512, max_num_seqs=4),
+        model_config=SimpleNamespace(max_model_len=max_model_len),
+        scheduler_config=SimpleNamespace(max_num_batched_tokens=512, max_num_seqs=batch_limit),
     )
     gr.write_to_vllm_config(config)
     num_blocks, block_size = 256, 128
@@ -48,7 +54,11 @@ def test_prefill_graph_cached_kv_boundary_and_bsnd() -> None:
         synchronize=lambda: torch.npu.synchronize(device),
         _mask=lambda: mask,
     )
-    manager = AscendGraphManager(runner, gr, {"bsnd_capture_specs": "128,1;512,2"})
+    # A configured shape can be within the batch token budget but too long for one row.
+    bsnd_specs = "128,1;256,1;512,2;512,1" if max_model_len == 256 else "128,1;512,2"
+    manager = AscendGraphManager(
+        runner, gr, {"bsnd_capture_specs": bsnd_specs} if enable_bsnd else {}
+    )
     cache = torch.zeros(
         (2, num_blocks + manager.extra_blocks, block_size, 1, 128),
         dtype=torch.float16,
@@ -73,9 +83,15 @@ def test_prefill_graph_cached_kv_boundary_and_bsnd() -> None:
         assert manager.capture_startup()
         status = manager.status()
         assert (128, 1) in status["gr_prefill_captures"]
-        assert status["gr_prefill_kv_bounds"]["128:1"] == 8192
+        assert status["gr_prefill_kv_bounds"]["128:1"] == max_model_len
         assert status["gr_prefill_dispatches"] == {}
-        for queries, cached, layout, managed in (
+        if not enable_bsnd:
+            assert status["prefill_shapes"] == [("TND", n, 0) for n in (128, 256, 512)]
+        elif max_model_len == 256:
+            assert ("BSND", 256, 1) in status["prefill_shapes"]
+            assert ("BSND", 512, 2) in status["prefill_shapes"]
+            assert ("BSND", 512, 1) not in status["prefill_shapes"]
+        long_context_cases = (
             ((116,), 8064, "TND", False),  # 8180 + 12 = 8192
             ((116,) * 4, 8064, None, False),  # 8180 + 48 > 8192
             ((116,), 8064, "TND", False),  # safe replay after the rejected update
@@ -86,7 +102,18 @@ def test_prefill_graph_cached_kv_boundary_and_bsnd() -> None:
             ((128,), 0, "TND", True),  # managed cold misses bypass eligible BSND
             ((128,), 128, "TND", True),
             ((127,), 128, None, True),  # managed hits reject a padded TND bucket
-        ):
+        )
+        multi_request_cases = (
+            ((128,) * 4, 0, "TND", False),
+            ((190,), 0, "BSND", False),
+            ((180, 190), 0, "BSND", False),
+            ((128,), 0, "TND", True),
+            ((127,), 0, None, True),
+        )
+        cases = long_context_cases if max_model_len == 8192 else multi_request_cases
+        if not enable_bsnd:
+            cases = (((190,), 0, "TND", False), ((256, 256), 0, "TND", False))
+        for queries, cached, layout, managed in cases:
             batch = len(queries)
             starts = [0]
             for count in queries:
@@ -100,6 +127,7 @@ def test_prefill_graph_cached_kv_boundary_and_bsnd() -> None:
                 ]
             ).to(device, torch.int32)
             table = torch.arange(batch * 64, device=device, dtype=torch.int32).view(batch, 64)
+            table = table[:, : manager.cols].contiguous()
             meta = AscendAttentionMetadata(
                 tuple(starts), tuple(cached + n for n in queries), table, slots, mask
             )
@@ -114,10 +142,12 @@ def test_prefill_graph_cached_kv_boundary_and_bsnd() -> None:
                 assert actual is None
                 assert manager.misses == misses + 1
             else:
-                assert actual is not None
+                assert actual is not None, (queries, cached, layout, managed)
                 torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
                 if layout == "TND":
                     _, bucket = manager.last_prefill_replay
+                    if not enable_bsnd:
+                        assert bucket == 256 * batch
                     entry = manager.prefill[("TND", bucket, 0)]
                     total = ids.numel()
                     torch.testing.assert_close(entry.slots[:total], slots)

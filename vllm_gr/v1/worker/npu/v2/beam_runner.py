@@ -551,10 +551,9 @@ class AscendBeamExecution:
         return output
 
     def cancel_finished(self, ids):
-        # GR retirement owns the active session, including a failed Prefill.
-        if set(ids).intersection(self.request_ids):
-            raise RuntimeError("Active Beam resources require a retirement frame")
-        for rid in ids:
+        # Native finish notifications can arrive while a Beam stage is draining.
+        # Only its terminal receipt or retirement may release those requests.
+        for rid in set(ids).difference(self.request_ids):
             self.runner.requests.pop(rid, None)
 
     def close(self):

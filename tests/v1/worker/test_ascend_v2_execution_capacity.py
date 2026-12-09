@@ -194,6 +194,325 @@ def test_bind_beam_runner_rejects_non_vendor_runner() -> None:
         bind_beam_runner(cast(NPUModelRunner, object()), GRConfig())
 
 
+def test_failed_capture_resets_registered_and_partial_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.worker.npu.v2.acl_graph import AscendGraphManager
+
+    gr = GRConfig(
+        beam_graph_enabled=False,
+        deployment=DeploymentOptions(prefill_graph_enabled=True, prefill_token_buckets=(128, 256)),
+    )
+    config = SimpleNamespace(
+        additional_config={},
+        model_config=SimpleNamespace(max_model_len=256),
+        scheduler_config=SimpleNamespace(max_num_seqs=4, max_num_batched_tokens=256),
+    )
+    gr.write_to_vllm_config(config)
+    runner = SimpleNamespace(
+        vllm_config=config,
+        device=torch.device("cpu"),
+        kv_cache=SimpleNamespace(num_blocks=4, block_size=128),
+        synchronize=Mock(),
+        _mask=Mock(),
+    )
+    graph = AscendGraphManager(runner, gr, {})
+    monkeypatch.setattr(
+        torch, "npu", SimpleNamespace(graph_pool_handle=Mock(), Stream=Mock()), raising=False
+    )
+    recorded: list[Any] = []
+    descriptor = object()
+    native_descriptor = object()
+    piecewise_graph = Mock()
+    vendor_entries = {
+        descriptor: SimpleNamespace(aclgraph=piecewise_graph),
+        native_descriptor: SimpleNamespace(aclgraph=Mock()),
+    }
+
+    def register_piecewise() -> None:
+        graph.piecewise = SimpleNamespace(descriptor=descriptor)
+
+    def synchronize() -> None:
+        assert descriptor in vendor_entries
+
+    monkeypatch.setattr(graph, "_capture_piecewise_decode", register_piecewise)
+    monkeypatch.setattr(graph, "_piecewise_entries", lambda _: (vendor_entries,))
+    runner.synchronize.side_effect = synchronize
+
+    def capture(entry: Any, _metadata: Any) -> None:
+        entry.graph = Mock()
+        recorded.append(entry.graph)
+        if len(recorded) == 2:
+            entry.graph.reset.side_effect = RuntimeError("reset failed")
+            raise ValueError("capture failed")
+
+    monkeypatch.setattr(graph, "_capture", capture)
+    with pytest.raises(ValueError, match="capture failed") as exc:
+        graph.capture_startup()
+    assert any("reset failed" in note for note in exc.value.__notes__)
+    assert len(recorded) == 2
+    for npu_graph in recorded:
+        npu_graph.reset.assert_called_once()
+    piecewise_graph.reset.assert_called_once()
+    assert set(vendor_entries) == {native_descriptor}
+    vendor_entries[native_descriptor].aclgraph.reset.assert_not_called()
+    assert not graph.prefill and not graph.decode and not graph.captured
+    assert graph.pool is graph.capture_stream is graph.update_stream is None
+
+
+def test_failed_synchronization_retains_graph_resources(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.worker.npu.v2.acl_graph import AscendGraphManager
+
+    gr = GRConfig(beam_graph_enabled=False)
+    config = SimpleNamespace(
+        additional_config={},
+        model_config=SimpleNamespace(max_model_len=256),
+        scheduler_config=SimpleNamespace(max_num_seqs=2, max_num_batched_tokens=512),
+    )
+    gr.write_to_vllm_config(config)
+    synchronize = Mock(side_effect=[RuntimeError("synchronization failed"), None])
+    graph = AscendGraphManager(
+        SimpleNamespace(vllm_config=config, device=torch.device("cpu"), synchronize=synchronize),
+        gr,
+        {},
+    )
+    decode, prefill, piecewise = Mock(), Mock(), Mock()
+    graph.decode[(1, 4)] = SimpleNamespace(graph=decode)
+    graph.prefill[("TND", 128, 0)] = SimpleNamespace(graph=prefill)
+    descriptor = object()
+    graph.piecewise = SimpleNamespace(descriptor=descriptor)
+    entries = {descriptor: SimpleNamespace(aclgraph=piecewise)}
+    monkeypatch.setattr(graph, "_piecewise_entries", lambda _: (entries,))
+    graph.pool, graph.capture_stream, graph.update_stream = handles = (object(), object(), object())
+    graph.captured = True
+
+    with pytest.raises(RuntimeError, match="synchronization failed"):
+        graph.close()
+
+    for npu_graph in (decode, prefill, piecewise):
+        npu_graph.reset.assert_not_called()
+    assert graph.decode[(1, 4)].graph is decode
+    assert graph.prefill[("TND", 128, 0)].graph is prefill
+    assert graph.piecewise.descriptor is descriptor
+    assert entries[descriptor].aclgraph is piecewise
+    assert (graph.pool, graph.capture_stream, graph.update_stream) == handles
+
+    graph.close()
+
+    for npu_graph in (decode, prefill, piecewise):
+        npu_graph.reset.assert_called_once()
+    assert not graph.decode and not graph.prefill and not entries and not graph.captured
+    assert graph.piecewise is graph.pool is graph.capture_stream is graph.update_stream is None
+
+
+@pytest.mark.parametrize("capture_fails", [False, True])  # type: ignore[misc]
+def test_failed_profiling_synchronization_retains_temporary_kv(
+    monkeypatch: pytest.MonkeyPatch,
+    capture_fails: bool,
+) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm.v1.kv_cache_interface import FullAttentionSpec
+
+    from vllm_gr.v1.worker.npu.v2.acl_graph import AscendGraphManager
+
+    gr = GRConfig(
+        beam_graph_enabled=False,
+        deployment=DeploymentOptions(prefill_graph_enabled=True, prefill_token_buckets=(128,)),
+    )
+    original_kv = object()
+    layer = SimpleNamespace(kv_cache=original_kv)
+    config = SimpleNamespace(
+        additional_config={},
+        compilation_config=SimpleNamespace(static_forward_context={"layer": layer}),
+        model_config=SimpleNamespace(max_model_len=256),
+        scheduler_config=SimpleNamespace(max_num_seqs=2, max_num_batched_tokens=512),
+    )
+    gr.write_to_vllm_config(config)
+    runner = SimpleNamespace(
+        vllm_config=config,
+        device=torch.device("cpu"),
+        kv_cache=None,
+        synchronize=Mock(side_effect=RuntimeError("synchronization failed")),
+    )
+    graph = AscendGraphManager(runner, gr, {})
+    npu_graph = Mock()
+
+    def capture() -> None:
+        graph.prefill[("TND", 128, 0)] = SimpleNamespace(graph=npu_graph)
+        if capture_fails:
+            raise ValueError("capture failed")
+
+    monkeypatch.setattr(graph, "_capture_graphs", capture)
+    monkeypatch.setattr(
+        torch, "npu", SimpleNamespace(empty_cache=Mock(), mem_get_info=lambda _: (100, 200))
+    )
+    spec = FullAttentionSpec(block_size=128, num_kv_heads=1, head_size=16, dtype=torch.float16)
+    error_type = ValueError if capture_fails else RuntimeError
+    message = "capture failed" if capture_fails else "synchronization failed"
+    with pytest.raises(error_type, match=message) as exc:
+        graph.profile_graph_bytes({"layer": spec})
+    if capture_fails:
+        assert any("synchronization failed" in note for note in exc.value.__notes__)
+
+    npu_graph.reset.assert_not_called()
+    assert runner.kv_cache is not None
+    assert layer.kv_cache is not original_kv
+
+    runner.synchronize.side_effect = None
+    graph.close()
+
+    npu_graph.reset.assert_called_once()
+    assert runner.kv_cache is None
+    assert layer.kv_cache is original_kv
+
+
+def test_prefill_graph_preserves_legacy_bsnd_bucket() -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.worker.npu.v2.acl_graph import AscendGraphManager
+
+    gr = GRConfig(
+        beam_graph_enabled=False,
+        deployment=DeploymentOptions(
+            prefill_graph_enabled=True, prefill_token_buckets=(128, 512), beam_batch_sizes=(1, 2)
+        ),
+    )
+    config = SimpleNamespace(
+        additional_config={},
+        model_config=SimpleNamespace(max_model_len=256),
+        scheduler_config=SimpleNamespace(max_num_seqs=2, max_num_batched_tokens=512),
+    )
+    gr.write_to_vllm_config(config)
+    runner = SimpleNamespace(vllm_config=config, device=torch.device("cpu"))
+
+    graph = AscendGraphManager(runner, gr, {"bsnd_capture_specs": "256,1;512,2;512,1"})
+
+    assert graph.buckets == (128, 256, 512)
+    assert graph.bsnd_specs == ((256, 1), (512, 2))
+
+
+@pytest.mark.parametrize("missing", ["graph", "output", "compact"])  # type: ignore[misc]
+def test_partial_bsnd_capture_is_not_replayed_or_reported(missing: str) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.worker.npu.v2.acl_graph import AscendGraphManager, PrefillGraph
+
+    gr = GRConfig(
+        beam_graph_enabled=False,
+        deployment=DeploymentOptions(prefill_graph_enabled=True, prefill_token_buckets=(128,)),
+    )
+    config = SimpleNamespace(
+        additional_config={},
+        model_config=SimpleNamespace(max_model_len=128),
+        scheduler_config=SimpleNamespace(max_num_seqs=1, max_num_batched_tokens=128),
+    )
+    gr.write_to_vllm_config(config)
+    runner = SimpleNamespace(vllm_config=config, device=torch.device("cpu"))
+    manager = AscendGraphManager(runner, gr, {"bsnd_capture_specs": "128,1"})
+    ids = torch.zeros(128, dtype=torch.long)
+    entry = PrefillGraph("BSND", 128, 1, ids, ids, ids, ids, ids, 128, Mock(), ids, ids)
+    setattr(entry, missing, None)
+    manager.prefill[("BSND", 128, 1)] = entry
+    metadata = SimpleNamespace(
+        query_start_loc=(0, 128), seq_lens=(128,), block_table=ids, slot_mapping=ids
+    )
+
+    status = manager.status()
+    assert status["prefill_shapes"] == []
+    assert status["mode"] == "eager"
+    assert manager._replay_prefill(ids, ids, metadata) is None
+    assert manager.misses == 1
+
+
+def test_piecewise_capture_reserves_positions_for_short_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.worker.npu.v2 import acl_graph
+
+    gr = GRConfig(beam_max_decode_steps=4, beam_graph_enabled=False)
+    config = SimpleNamespace(
+        additional_config={},
+        model_config=SimpleNamespace(max_model_len=64),
+        scheduler_config=SimpleNamespace(max_num_seqs=1, max_num_batched_tokens=128),
+    )
+    gr.write_to_vllm_config(config)
+    runner = SimpleNamespace(
+        vllm_config=config,
+        device=torch.device("cpu"),
+        kv_cache=SimpleNamespace(caches={}, block_size=128),
+        _forward_hidden=Mock(side_effect=RuntimeError("stop after inspecting capture inputs")),
+        synchronize=Mock(side_effect=RuntimeError("cleanup synchronization failed")),
+    )
+    manager = acl_graph.AscendGraphManager(runner, gr, {})
+    manager.piecewise_shape = (1, 4)
+    monkeypatch.setattr(
+        acl_graph.PackedSuffixKV, "from_cache", Mock(return_value=SimpleNamespace(caches={}))
+    )
+    monkeypatch.setattr(manager, "_capture_graphs", manager._capture_piecewise_decode)
+
+    with pytest.raises(RuntimeError, match="stop after inspecting capture inputs") as raised:
+        manager.capture_startup()
+
+    assert "cleanup synchronization failed" in raised.value.__notes__[0]
+    ids, positions, metadata = runner._forward_hidden.call_args.args
+    assert positions.tolist() == [61] * 4
+    assert manager.piecewise is not None
+    status = manager.status()
+    assert status["piecewise_decode_shape"] is None
+    assert status["mode"] == "eager"
+    assert manager.replay(ids, positions, metadata) is None
+    runner._forward_hidden.assert_called_once()
+
+
+@pytest.mark.parametrize("phase", ["group", "update"])  # type: ignore[misc]
+@pytest.mark.parametrize("end_fails", [False, True])  # type: ignore[misc]
+def test_fia_failure_still_ends_npu_graph_task(
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+    end_fails: bool,
+) -> None:
+    torch_npu = pytest.importorskip("torch_npu")
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.worker.npu.v2.acl_graph import PrefillGraph
+
+    stream = Mock()
+    begin = Mock()
+    end = Mock(side_effect=RuntimeError("end failed") if end_fails else None)
+    fake_npu = SimpleNamespace(current_stream=lambda: stream, stream=lambda _: nullcontext())
+    setattr(fake_npu, f"graph_task_{phase}_begin", begin)
+    setattr(fake_npu, f"graph_task_{phase}_end", end)
+    monkeypatch.setattr(torch, "npu", fake_npu)
+    monkeypatch.setattr(torch_npu, "_npu_fused_infer_attention_score_v2_get_max_workspace", Mock())
+    monkeypatch.setattr(
+        torch_npu,
+        "npu_fused_infer_attention_score_v2",
+        SimpleNamespace(out=Mock(side_effect=RuntimeError("FIA failed"))),
+    )
+    tensor = torch.zeros(1)
+    entry = PrefillGraph("TND", 1, 1, tensor, tensor, tensor, tensor, tensor, 1, capturing=True)
+    with pytest.raises(RuntimeError, match="FIA failed") as exc:
+        if phase == "group":
+            entry.fia(
+                dict(
+                    query=tensor,
+                    key=tensor,
+                    num_query_heads=1,
+                    num_key_value_heads=1,
+                    softmax_scale=1.0,
+                    actual_seq_qlen=[1],
+                ),
+                tensor,
+            )
+        else:
+            entry.tasks.append(("handle", {}))
+            entry.update(stream, [1], [1], tensor)
+    begin.assert_called_once()
+    end.assert_called_once_with(stream)
+    if end_fails:
+        assert any("end failed" in note for note in exc.value.__notes__)
+
+
 @pytest.mark.parametrize("frame_kind", ["stage", "retirement"])  # type: ignore[misc]
 def test_beam_frame_releases_native_request_slot(
     monkeypatch: pytest.MonkeyPatch, frame_kind: str
@@ -240,6 +559,121 @@ def test_beam_frame_releases_native_request_slot(
     monkeypatch.setattr(NPUModelRunner, "execute_model", execute_native)
     runner.execute_model(SimpleNamespace(finished_req_ids=set()))
     assert states.req_id_to_index == {"next": 0}
+
+
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("owns_session", "consume_sample", "malformed"),
+    [(False, False, False), (True, False, False), (False, True, False), (False, True, True)],
+)
+def test_failed_stage_does_not_block_the_next_owner(
+    monkeypatch: pytest.MonkeyPatch,
+    owns_session: bool,
+    consume_sample: bool,
+    malformed: bool,
+) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_gr.v1.beam.dispatch import (
+        GR_RETIRE_OUTPUT_ATTR,
+        GR_STAGE_OUTPUT_ATTR,
+        GRStageMetadata,
+    )
+    from vllm_gr.v1.worker.npu.v2.runner import AscendGRModelRunner
+
+    runner = object.__new__(AscendGRModelRunner)
+    runner._gr_pending_stage_sample = False
+    runner._gr_ready = True
+    error = ValueError("failed stage")
+    beam = SimpleNamespace(
+        session=SimpleNamespace(session_id="beam") if owns_session else None,
+        owner_generation=4 if owns_session else None,
+        execute=Mock(side_effect=[error, "next output"]),
+        retire=Mock(),
+    )
+    runner._gr_ascend_beam = cast(Any, SimpleNamespace(beam_execution=beam))
+    monkeypatch.setattr(runner, "finish_requests", Mock())
+    stage = Mock(spec=GRStageMetadata, session_id="beam", owner_generation=4)
+    frame = SimpleNamespace(**{GR_STAGE_OUTPUT_ATTR: {"beam": stage}})
+    failed_frame = (
+        SimpleNamespace(**{GR_STAGE_OUTPUT_ATTR: {"beam": object()}}) if malformed else frame
+    )
+    with pytest.raises(ValueError, match="failed stage"):
+        runner.execute_model(failed_frame)
+    assert cast(bool | Exception, runner._gr_pending_stage_sample) is error
+
+    def retire(generation: int) -> None:
+        runner.execute_model(
+            SimpleNamespace(
+                **{
+                    GR_RETIRE_OUTPUT_ATTR: SimpleNamespace(
+                        session_id="beam", owner_generation=generation
+                    )
+                }
+            )
+        )
+
+    retire(3)
+    assert cast(bool | Exception, runner._gr_pending_stage_sample) is error
+    if consume_sample:
+        with pytest.raises(ValueError, match="failed stage"):
+            runner.sample_tokens(None)
+        assert runner._gr_pending_stage_sample is False
+        assert runner._gr_failed_stage_owner is None
+    retire(4)
+    assert runner._gr_pending_stage_sample is False
+    assert runner._gr_failed_stage_owner is None
+    assert runner.execute_model(frame) == "next output"
+
+
+def test_native_finished_ids_leave_inflight_beam_for_retirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("vllm_ascend")
+    from vllm_ascend.worker.v2.model_runner import NPUModelRunner
+
+    from vllm_gr.v1.beam.dispatch import (
+        GR_RETIRE_OUTPUT_ATTR,
+        GR_RETIRE_RESULT_ATTR,
+        GRRetireMetadata,
+    )
+    from vllm_gr.v1.worker.npu.v2.beam_runner import AscendBeamExecution
+    from vllm_gr.v1.worker.npu.v2.runner import AscendGRModelRunner
+
+    runtime = SimpleNamespace(
+        device=torch.device("cpu"),
+        requests={"beam": object(), "ordinary": object()},
+        synchronize=Mock(),
+    )
+    beam = AscendBeamExecution(runtime, GRConfig(), {})
+    beam.session = SimpleNamespace(session_id="beam")
+    beam.owner_generation = 4
+    beam.request_ids = ("beam",)
+    beam.pending = object()
+    runner = object.__new__(AscendGRModelRunner)
+    runner._gr_ready = True
+    runner._gr_pending_stage_sample = True
+    runner._gr_ascend_beam = cast(Any, SimpleNamespace(beam_execution=beam))
+    monkeypatch.setattr(NPUModelRunner, "execute_model", Mock(return_value="native output"))
+    monkeypatch.setattr(runner, "finish_requests", Mock())
+
+    assert (
+        runner.execute_model(SimpleNamespace(finished_req_ids={"beam", "ordinary"}))
+        == "native output"
+    )
+    assert set(runtime.requests) == {"beam"}
+    assert beam.pending is not None and beam.session is not None
+    assert runner._gr_pending_stage_sample is True
+    runtime.synchronize.assert_not_called()
+
+    beam.pending = None
+    runner._gr_pending_stage_sample = False
+    retirement = SimpleNamespace(
+        total_num_scheduled_tokens=0, **{GR_RETIRE_OUTPUT_ATTR: GRRetireMetadata("beam", 4, 1)}
+    )
+    output = runner.execute_model(retirement)
+    assert getattr(output, GR_RETIRE_RESULT_ATTR).released
+    runtime.synchronize.assert_called_once()
+    assert not runtime.requests and beam.session is None
+    assert runner.execute_model(SimpleNamespace(finished_req_ids=set())) == "native output"
 
 
 @pytest.mark.parametrize("beam_only", [True, False])  # type: ignore[misc]

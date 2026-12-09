@@ -278,13 +278,20 @@ def graph_delta(before, after, expected_batches):
     }
 
 
-def infer_recall_task(llm, tokenizer, item, params, batch_size, *, diagnostics_enabled):
-    from tqdm import tqdm
-
-    batches = item["batches"]
+def count_full_recall_batches(batches, batch_size):
     full_batches = sum(end - start == batch_size for start, end in batches)
+    if not full_batches:
+        raise ValueError(f"Recall requires at least one full B={batch_size} batch")
     if any(end - start != batch_size for start, end in batches[:full_batches]):
         raise ValueError("Recall batch plan must place all full batches before tail batches")
+    return full_batches
+
+
+def infer_recall_task(llm, tokenizer, item, params, batch_size, *, diagnostics_enabled):
+    batches = item["batches"]
+    full_batches = count_full_recall_batches(batches, batch_size)
+    from tqdm import tqdm
+
     graph_before = graph_stats(llm)
     graph_after = graph_before
     samples = {}
@@ -417,6 +424,8 @@ def main():
         expected_count = args.num_prompts if args.num_prompts is not None else full_count
         if expected_count > full_count:
             raise ValueError(f"requested {expected_count} samples but {task} has {full_count}")
+        batches = list(batch_ranges(expected_count, args.batch_size))
+        count_full_recall_batches(batches, args.batch_size)
         # Select original row IDs; sampled parquet files discard their source indices.
         source_ids = (
             pd.DataFrame(index=range(full_count))
@@ -449,7 +458,6 @@ def main():
                     f"{task} sample {sid}: {len(tokens)} prompt tokens plus {max_tokens} "
                     f"output tokens exceed model limit {args.max_model_len}"
                 )
-        batches = list(batch_ranges(len(sample_ids), args.batch_size))
         histogram = dict(sorted(Counter(end - start for start, end in batches).items()))
         # The scheduled prefill holds all B prompt rows and one SID begin per row.
         prefill_budget = max(

@@ -166,6 +166,46 @@ def test_new_gr_add_while_paused_stays_queued_until_resume(core, mode):
 
 
 @pytest.mark.l1
+@pytest.mark.parametrize("mode", ["keep", "wait"])
+@pytest.mark.parametrize("blocked_by", ["kv", "slots", "native_allocation"])
+def test_unissued_owner_allows_pause_with_cache_clear(core, monkeypatch, mode, blocked_by):
+    core.scheduler.scheduler_config.policy = "priority"
+    waiting = submit(core, "low", priority=10)
+    progress = getattr(core.scheduler, "_gr_progress", 0)
+    with monkeypatch.context() as patch:
+        if blocked_by == "kv":
+            patch.setattr(
+                "vllm_gr.v1.core.sched.beam_async_scheduler._first_prefill_cache_pins",
+                lambda *_: None,
+            )
+        elif blocked_by == "slots":
+            patch.setattr(core.scheduler, "max_num_active_reqs", 0)
+        else:
+            patch.setattr(
+                core.scheduler.kv_cache_manager, "allocate_slots", Mock(return_value=None)
+            )
+        for _ in range(2):
+            scheduled = core.scheduler.schedule()
+            assert not scheduled.num_scheduled_tokens
+    assert waiting.issued_stages == 0
+    assert not waiting.worker_resources_allocated
+    assert core.reset_prefix_cache(reset_running_requests=True)
+    reset = Mock(wraps=core.reset_prefix_cache)
+    core.reset_prefix_cache = reset
+    core.reset_mm_cache = Mock()
+    core.reset_encoder_cache = Mock()
+    core._set_kv_cache_reclaimable = Mock()
+
+    assert core.pause_scheduler(mode=mode, clear_cache=True) is None
+    reset.assert_called_once_with(reset_running_requests=True, reset_connector=True)
+    assert getattr(core.scheduler, "_gr_progress", 0) == progress
+    submit(core, "high", priority=-10)
+    core.resume_scheduler()
+    drain(core)
+    assert_finished(core, ["high", "low"])
+
+
+@pytest.mark.l1
 @pytest.mark.parametrize("queued_at", ["paused", "before_pause", "blocked_attempt"])
 def test_keep_resumes_waiting_beams_in_priority_order(core, monkeypatch, queued_at):
     core.scheduler.scheduler_config.policy = "priority"

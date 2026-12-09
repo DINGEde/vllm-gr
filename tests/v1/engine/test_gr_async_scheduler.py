@@ -45,6 +45,7 @@ from vllm_gr.v1.beam.dispatch import (
 )
 from vllm_gr.v1.core.sched.beam_async_scheduler import (
     _admit_owner,
+    _first_prefill_cache_pins,
     _gr_session_ready_to_finalize,
     _release_owner,
     abort_gr_session,
@@ -54,9 +55,14 @@ from vllm_gr.v1.core.sched.beam_async_scheduler import (
     can_issue_gr_stage,
     consume_gr_retirement,
     gr_admission,
+    reset_gr_prefix_cache,
     update_gr_from_output,
 )
-from vllm_gr.v1.core.sched.beam_session import GRResourceStatus, GRSessionStatus
+from vllm_gr.v1.core.sched.beam_session import (
+    GRResourceStatus,
+    GRSessionState,
+    GRSessionStatus,
+)
 from vllm_gr.v1.core.sched.scheduler_patch import (
     _GR_FINALIZING_IDS_ATTR,
     _expand_gr_abort_request_ids,
@@ -113,6 +119,60 @@ def _add_scheduled_session(scheduler, request):
     session = add_gr_session(scheduler, request)
     assert _admit_owner(scheduler) is session
     return session
+
+
+@pytest.mark.l1
+def test_single_request_waits_for_transient_watermark_capacity() -> None:
+    scheduler = _scheduler()
+    owner = _add_scheduled_session(scheduler, make_batch_request())
+    scheduler.requests["session-0"].num_prompt_tokens = 32 - owner.max_decode_steps
+    scheduler.max_num_active_reqs = 2
+    scheduler.running = [SimpleNamespace(request_id="ordinary")]
+    scheduler.kv_cache_manager = SimpleNamespace(
+        num_kv_cache_groups=1,
+        block_pool=SimpleNamespace(num_gpu_blocks=3, get_num_free_blocks=lambda: 2),
+        watermark_blocks=1,
+        prefix_cache_lookup_enabled=lambda _: False,
+    )
+    assert _first_prefill_cache_pins(scheduler, owner, None) is None
+    scheduler.running.clear()
+    assert _first_prefill_cache_pins(scheduler, owner, None) == ()
+
+
+@pytest.mark.l1
+@pytest.mark.parametrize(
+    ("queue", "free_blocks", "max_active", "watermark"),
+    [("kv_holding_waiting", 1, 2, 1), ("running", 2, 1, 0), ("running", 1, 2, 1)],
+)
+def test_paused_new_drains_unissued_owner_with_native_kv(
+    queue: str, free_blocks: int, max_active: int, watermark: int
+) -> None:
+    scheduler = _scheduler()
+    owner = _add_scheduled_session(scheduler, make_batch_request())
+    scheduler.pause_state = PauseState.PAUSED_NEW
+    native = scheduler.requests["session-0"]
+    native.num_prompt_tokens = 32 - owner.max_decode_steps
+    native.num_computed_tokens = 16
+    setattr(scheduler, queue, [native])
+    scheduler.max_num_active_reqs = max_active
+    scheduler.max_num_scheduled_tokens = 32
+    pool = BlockPool(num_gpu_blocks=free_blocks + 2, enable_caching=False, hash_block_size=16)
+    held = pool.get_new_blocks(1)
+    scheduler.kv_cache_manager = SimpleNamespace(
+        num_kv_cache_groups=1,
+        block_pool=pool,
+        get_blocks=lambda _: KVCacheBlocks((held,)),
+        watermark_blocks=watermark,
+        prefix_cache_lookup_enabled=lambda _: False,
+        allocate_slots=Mock(),
+    )
+    assert owner.issued_stages == 0
+    reset_native = Mock(return_value=True)
+    assert not reset_gr_prefix_cache(scheduler, reset_native, reset_running_requests=True)
+    reset_native.assert_not_called()
+
+    with gr_admission(scheduler):
+        assert scheduler.max_num_scheduled_tokens == 32
 
 
 @pytest.mark.parametrize(
@@ -776,15 +836,12 @@ def test_forced_prefix_reset_is_rejected_while_gr_session_is_active() -> None:
 
 @pytest.mark.l1
 def test_prefix_reset_after_drain_preserves_waiting_gr_sessions() -> None:
+    request = make_batch_request(max_tokens=3)
+    queued = GRSessionState(request.batch_id, request, max_decode_steps=2)
+
     class ResetScheduler:
         def __init__(self) -> None:
-            self._gr_v1_sessions = {
-                "queued": SimpleNamespace(
-                    status=GRSessionStatus.WAITING,
-                    resource_status=GRResourceStatus.WAITING,
-                    in_flight_stages=0,
-                )
-            }
+            self._gr_v1_sessions = {queued.session_id: queued}
             self.calls: list[bool] = []
 
         def reset_prefix_cache(self, reset_running_requests: bool = False) -> bool:
@@ -793,10 +850,9 @@ def test_prefix_reset_after_drain_preserves_waiting_gr_sessions() -> None:
 
     _patch_scheduler_reset_prefix_cache(ResetScheduler)
     scheduler = ResetScheduler()
-    queued = scheduler._gr_v1_sessions["queued"]
     assert scheduler.reset_prefix_cache(reset_running_requests=True)
     assert scheduler.calls == [True]
-    assert scheduler._gr_v1_sessions["queued"] is queued
+    assert scheduler._gr_v1_sessions[queued.session_id] is queued
 
 
 def test_native_abort_all_result_cleans_unscheduled_gr_session() -> None:

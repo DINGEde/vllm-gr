@@ -187,7 +187,7 @@ def test_recall_graph_gate_requires_every_b4_batch_to_replay() -> None:
 
 
 @pytest.mark.l1  # type: ignore[misc]
-@pytest.mark.parametrize("count", [5, 6, 7])  # type: ignore[misc]
+@pytest.mark.parametrize("count", [4, 5, 6, 7])  # type: ignore[misc]
 @pytest.mark.parametrize("tail_mode", ["full", "piecewise", "none"])  # type: ignore[misc]
 def test_recall_counts_tail_predictions_but_gates_only_b4(
     monkeypatch: pytest.MonkeyPatch, count: int, tail_mode: str
@@ -230,7 +230,7 @@ def test_recall_counts_tail_predictions_but_gates_only_b4(
     samples, diagnostics, _, graph = infer_recall_task(
         llm, None, item, None, 4, diagnostics_enabled=True
     )
-    assert batch_sizes == {5: [4, 1], 6: [4, 2], 7: [4, 2, 1]}[count]
+    assert batch_sizes == {4: [4], 5: [4, 1], 6: [4, 2], 7: [4, 2, 1]}[count]
     assert list(samples) == list(range(count))
     assert [sample["generations"] for sample in samples.values()] == [
         [f"prediction-{i}"] for i in range(count)
@@ -242,6 +242,17 @@ def test_recall_counts_tail_predictions_but_gates_only_b4(
         "fallback:4:piecewise": 0,
         "fallback:4:none": 0,
     }
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("count", [1, 2, 3])  # type: ignore[misc]
+def test_recall_rejects_tail_only_before_inference(count: int) -> None:
+    llm = Mock()
+    item = {"batches": list(batch_ranges(count, 4))}
+    with pytest.raises(ValueError, match="at least one full B=4 batch"):
+        infer_recall_task(llm, None, item, None, 4, diagnostics_enabled=False)
+    llm.llm_engine.collective_rpc.assert_not_called()
+    llm.beam_search.assert_not_called()
 
 
 @pytest.mark.l1  # type: ignore[misc]

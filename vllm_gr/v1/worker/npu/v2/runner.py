@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from itertools import chain
 from typing import Any, cast
@@ -13,7 +13,11 @@ import torch
 from vllm.model_executor.model_loader.reload.inplace import get_parameter_for_reload
 from vllm_ascend.worker.v2.model_runner import NPUModelRunner
 
-from vllm_gr.v1.beam.dispatch import GR_RETIRE_OUTPUT_ATTR, GR_STAGE_OUTPUT_ATTR
+from vllm_gr.v1.beam.dispatch import (
+    GR_RETIRE_OUTPUT_ATTR,
+    GR_STAGE_OUTPUT_ATTR,
+    GRStageMetadata,
+)
 from vllm_gr.v1.worker import gr_gc
 from vllm_gr.v1.worker.runner import (
     close_gr_attention,
@@ -31,6 +35,7 @@ class AscendGRModelRunner(NPUModelRunner):
 
     _gr_ascend_beam: AscendBeamRuntime
     _gr_pending_stage_sample: bool | Exception
+    _gr_failed_stage_owner: tuple[str, int | None] | None = None
     _gr_ready: bool
 
     def load_model(self, *args: Any, **kwargs: Any) -> None:
@@ -41,6 +46,7 @@ class AscendGRModelRunner(NPUModelRunner):
         beam = self._gr_ascend_beam
         if getattr(self, "_gr_pending_stage_sample", False) is not False:
             raise RuntimeError("GR sampling must drain before reloading the model")
+        self._gr_failed_stage_owner = None
         beam.close()
         close_gr_attention(self)
         try:
@@ -91,16 +97,15 @@ class AscendGRModelRunner(NPUModelRunner):
             require_gr_runner(self)
             assert beam is not None
             self.finish_requests(scheduler_output)
-            owns_active = (
-                beam.session is not None
-                and beam.session.session_id == retirement.session_id
-                and beam.owner_generation == retirement.owner_generation
-            )
             result = beam.retire(scheduler_output)
-            if owns_active and isinstance(self._gr_pending_stage_sample, Exception):
+            if isinstance(self._gr_pending_stage_sample, Exception) and (
+                self._gr_failed_stage_owner == (retirement.session_id, retirement.owner_generation)
+            ):
                 self._gr_pending_stage_sample = False
+                self._gr_failed_stage_owner = None
             return result
-        if not getattr(scheduler_output, GR_STAGE_OUTPUT_ATTR, None):
+        stages = getattr(scheduler_output, GR_STAGE_OUTPUT_ATTR, None)
+        if not stages:
             if beam is not None:
                 beam.cancel_finished(scheduler_output.finished_req_ids)
             return super().execute_model(scheduler_output, *args, **kwargs)
@@ -114,6 +119,23 @@ class AscendGRModelRunner(NPUModelRunner):
         try:
             result = beam.execute(scheduler_output)
         except Exception as error:
+            owner: tuple[str, int | None] | None
+            if beam.session is not None:
+                owner = (beam.session.session_id, beam.owner_generation)
+            else:
+                # Dispatch validation can fail before Beam records the owner.
+                stage = (
+                    next(iter(stages.values()))
+                    if isinstance(stages, Mapping) and len(stages) == 1
+                    else None
+                )
+                owner = (
+                    (stage.session_id, stage.owner_generation)
+                    if isinstance(stage, GRStageMetadata)
+                    else None
+                )
+            # BatchQueue can submit sampling before observing the execute failure.
+            self._gr_failed_stage_owner = owner
             self._gr_pending_stage_sample = error
             raise
         finally:
@@ -122,7 +144,11 @@ class AscendGRModelRunner(NPUModelRunner):
             self._gr_pending_stage_sample = True
         return result
 
-    sample_tokens = sample_gr_tokens(NPUModelRunner.sample_tokens)
+    _sample_tokens_with_gr = sample_gr_tokens(NPUModelRunner.sample_tokens)
+
+    def sample_tokens(self, *args: Any, **kwargs: Any) -> Any:
+        self._gr_failed_stage_owner = None
+        return self._sample_tokens_with_gr(*args, **kwargs)
 
     def sample_gr_stage(self, grammar_output=None):
         if grammar_output is not None:

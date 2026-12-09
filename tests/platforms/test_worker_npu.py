@@ -88,7 +88,7 @@ with patch("vllm_gr.platforms.ascend.config_compat.install_ascend_config_filter"
     assert worker.get_gr_worker_readiness() is worker.model_runner
     assert type(worker).init_device is NativeWorker.init_device
     assert worker.model_runner.vllm_config is worker.vllm_config
-    assert worker.vllm_config.additional_config[plan_key] == (6, 1)
+    assert worker.vllm_config.additional_config[plan_key] == (7, 1)
     assert worker.determine_available_memory() == 160
     assert worker.available_kv_cache_memory_bytes == 160
     assert worker.compile_or_warm_up_model() == 352
@@ -103,7 +103,7 @@ with patch("vllm_gr.platforms.ascend.config_compat.install_ascend_config_filter"
     larger = worker_module.AscendGRWorker()
     larger.vllm_config.scheduler_config.max_num_active_seqs = 8
     larger.init_device()
-    assert larger.vllm_config.additional_config[plan_key] == (6, 8)
+    assert larger.vllm_config.additional_config[plan_key] == (7, 8)
     events.clear()
     config.return_value = ordinary
     standard = worker_module.AscendGRWorker()

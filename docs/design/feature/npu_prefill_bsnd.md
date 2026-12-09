@@ -18,8 +18,10 @@ capture that satisfies both conditions:
 - `T / B` is at least the longest scheduled prompt length
   (`num_prompt_tokens`) in the batch.
 
-`B` may be 1, 2 or 4; `T` must be positive, divisible by `B` and present in the
-runner's Prefill buckets.
+`B` may be 1, 2 or 4; `T` must be positive and divisible by `B`. Ascend V2
+accepts sizes from the TND Prefill buckets and from the previous bucket grid
+clamped to the single-request context limit. Capture also requires `B` to fit
+the effective batch limit and `T / B` to fit the per-request KV bound.
 
 ## Replay and fallback
 
