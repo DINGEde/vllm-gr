@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from importlib import import_module
 from unittest import mock
 
@@ -42,8 +43,6 @@ def test_patch_plans_preserve_process_responsibilities() -> None:
 def test_flat_logprobs_patch_preserves_offsets_and_optional_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from itertools import repeat
-
     from vllm.logprobs import FlatLogprobs
 
     from vllm_gr.v1.engine.logprobs_patch import (
@@ -55,9 +54,19 @@ def test_flat_logprobs_patch_preserves_offsets_and_optional_columns(
     patch_flat_logprobs()
     assert validate_flat_logprobs_patch() is None
 
+    def bounded_ranks() -> Iterator[int]:
+        yield 1
+        yield 1
+        raise AssertionError("append_fast consumed more ranks than token IDs")
+
+    def bounded_decoded_tokens() -> Iterator[str]:
+        yield "b"
+        yield "c"
+        raise AssertionError("append_fast consumed more decoded tokens than token IDs")
+
     flat = FlatLogprobs()
     flat.append_fast([], [], iter(()), iter(()))
-    flat.append_fast([2, 3], [-0.25, -0.5], repeat(1), iter(["b", "c"]))
+    flat.append_fast([2, 3], [-0.25, -0.5], bounded_ranks(), bounded_decoded_tokens())
     flat.append_fast([7], [-1.0], None, None)
 
     assert flat.start_indices == [0, 0, 2]
