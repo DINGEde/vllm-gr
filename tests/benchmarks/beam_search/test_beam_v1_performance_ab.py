@@ -283,13 +283,14 @@ def test_ab_allows_offline_changes_within_one_percent(tmp_path: Path) -> None:
     assert "Overall: **PASS**" in report
 
 
-def test_ab_rejects_different_benchmark_drivers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("key", ["benchmark_driver_sha256", "timing_protocol"])  # type: ignore[misc]
+def test_ab_rejects_different_benchmark_drivers(tmp_path: Path, key: str) -> None:
     base, pr = tmp_path / "base", tmp_path / "pr"
     write_run(base, BASE_SHA, [100.0, 100.0, 100.0])
     write_run(pr, PR_SHA, [100.0, 100.0, 100.0])
     path = pr / "2/setup.json"
     setup = json.loads(path.read_text())
-    setup["benchmark_driver_sha256"] = "e" * 64
+    setup[key] = "e" * 64
     path.write_text(json.dumps(setup))
     with pytest.raises(ValueError, match="benchmark settings differ"):
         compare(base, pr, BASE_SHA, PR_SHA)

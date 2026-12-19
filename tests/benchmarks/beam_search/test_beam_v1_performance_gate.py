@@ -320,6 +320,7 @@ def test_shared_driver_imports_each_selected_runtime(
         assert Path(data["validator"]) == validators[root]
         assert Path(data["metrics"]) == candidate_metrics.resolve()
         assert data["p95"] == 95.5
+        assert setup["timing_protocol"] == "beam-compact-decode-sync-v1"
         assert setup["benchmark_driver_sha256"] == data["driver"]
         driver_digests.add(data["driver"])
     assert len(driver_digests) == 1

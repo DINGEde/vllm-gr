@@ -184,7 +184,10 @@ def compare(base_root: Path, pr_root: Path, base_sha: str, pr_sha: str) -> tuple
     base_setup = setups[base_roots[0]]
     for root, _ in runs[1:]:
         setup = setups[root]
-        if any(base_setup.get(key) != setup.get(key) for key in CROSS_RUNTIME_SETUP_KEYS):
+        if any(
+            base_setup.get(key) != setup.get(key)
+            for key in (*CROSS_RUNTIME_SETUP_KEYS, "timing_protocol")
+        ):
             raise ValueError(f"benchmark settings differ in {root}")
     for side_roots in (base_roots, pr_roots):
         first_setup = setups[side_roots[0]]

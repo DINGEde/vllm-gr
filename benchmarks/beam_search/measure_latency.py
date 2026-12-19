@@ -18,6 +18,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+# Bump when the timed operations or synchronization boundary change.
+OFFLINE_TIMING_PROTOCOL = "beam-compact-decode-sync-v1"
+
 
 def _load_sid_validator() -> ModuleType:
     root = os.environ.get("V1_PERF_REPO_ROOT")
@@ -119,6 +122,7 @@ def prepare(args: argparse.Namespace) -> None:
         args.output_dir / "setup.json",
         {
             "gr": config,
+            "timing_protocol": OFFLINE_TIMING_PROTOCOL,
             "benchmark_driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "model": args.model,
             "revision": args.revision,
