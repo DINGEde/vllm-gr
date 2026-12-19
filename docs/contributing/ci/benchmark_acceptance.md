@@ -328,7 +328,7 @@ The CUDA runner evaluates OneRec-1.7B with ModelRunner V2, batch size 4,
 beam width 128, and 1,000 fixed samples per task. Video, ad, label_cond, and
 interactive use SID-to-PID mapping. Product uses SID-to-IID.
 
-The historical calibration used vLLM 0.30 ModelRunner V1. The 0.34 gate
+The historical calibration used vLLM 0.30 ModelRunner V1. The current gate
 uses the same five tasks and fixed inputs and checks actual native
 ModelRunner V2 FULL replay for every batch of four.
 

@@ -72,9 +72,9 @@ def recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]
         "worker_identities": [WORKER.copy()],
         "cann": "9.3.0",
         "python": "3.12",
-        "torch": "2.10",
-        "vllm": "0.34",
-        "vllm_gr": "0.34",
+        "torch": "2.14.0",
+        "vllm": "0.36.0rc0",
+        "vllm_gr": "0.36.0rc0",
     }
     cases = {
         count: {
@@ -605,10 +605,10 @@ def test_driver_measures_only_after_warmup(tmp_path: Path, monkeypatch: pytest.M
     def installed(name: str) -> str:
         if name == "vllm-ascend":
             raise PackageNotFoundError(name)
-        return "0.34"
+        return "0.36.0rc0"
 
     for name, module in {
-        "torch_npu": SimpleNamespace(__version__="2.10", npu=npu),
+        "torch_npu": SimpleNamespace(__version__="2.14.0", npu=npu),
         "torch_npu.utils": SimpleNamespace(
             get_cann_version=lambda name: "9.3.0" if name == "CANN" else None
         ),

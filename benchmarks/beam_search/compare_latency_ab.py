@@ -45,11 +45,6 @@ def verify_workload(repo_root: Path, base_sha: str, candidate_sha: str) -> None:
     git = ["git", "-C", str(repo_root)]
     validator = "benchmarks/beam_search/sid_validation.py"
     base_validator = f"{base_sha}:{validator}"
-    if subprocess.run(
-        [*git, "cat-file", "-e", base_validator], stderr=subprocess.DEVNULL
-    ).returncode:
-        # The base checkout may predate the benchmark file rename.
-        base_validator = f"{base_sha}:benchmarks/beam_search/v1_sid_validation.py"
     validator_diff = subprocess.run(
         [
             *git,
