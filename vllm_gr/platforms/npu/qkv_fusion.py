@@ -14,6 +14,8 @@ from vllm.config import get_layers_from_vllm_config
 from vllm.model_executor.layers.attention import Attention
 from vllm.utils.torch_utils import direct_register_custom_op
 
+from vllm_gr.models import model_features
+
 
 def _fused_qkv(
     qkv: torch.Tensor,
@@ -193,9 +195,9 @@ class QkNormRopeFusionPass(VllmInductorPass):
         self.eps = None
         model = config.model_config
         dtype = model.dtype
-        if dtype not in (torch.bfloat16, torch.float16) or model.hf_text_config.model_type not in (
-            "qwen3",
-            "qwen3_moe",
+        if (
+            dtype not in (torch.bfloat16, torch.float16)
+            or not model_features(model.hf_text_config.model_type).fused_qkv
         ):
             return
         self.geometries = tuple(
