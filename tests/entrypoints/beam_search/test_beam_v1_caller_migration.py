@@ -231,6 +231,7 @@ def test_benchmark_keeps_artifact_until_engine_shutdown(monkeypatch: Any) -> Non
             assert config["max_decode_steps"] == 3
             assert config["constraint_table"]["digests"]["artifact"] == "artifact-digest"
             assert kwargs["async_scheduling"] is True
+            assert kwargs["compilation_config"] == {"ir_enable_torch_wrap": False}
             assert "enable_chunked_prefill" not in kwargs
             assert "enable_prefix_caching" not in kwargs
             assert artifacts[-1].exists()
@@ -282,6 +283,7 @@ def test_onerec_benchmark_closes_engine_before_deleting_artifact(
 
     class Engine:
         def __init__(self, **kwargs: Any) -> None:
+            assert kwargs["compilation_config"] == {"ir_enable_torch_wrap": False}
             path = Path(kwargs["gr"]["constraint_table"]["path"])
             assert path == artifacts[0] and path.is_file()
 
