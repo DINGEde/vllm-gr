@@ -49,7 +49,7 @@ release a cuBLAS workspace on its capture stream. A Prefill graph captured
 earlier on that stream could then replay with a stale address. Decode startup
 reuses the worker's calibration result, including when calibration is disabled.
 
-CUDA keeps the native KV cache selection for multi-request FULL graphs.
+CUDA and ROCm leave KV cache selection to vLLM for multi-request FULL graphs.
 Fixed KV can run a temporary graph memory profile before serving capture.
 Extensible KV skips that pass, and Fixed KV can skip it too. Both paths use
 the same calibration order regardless of profiling or a cached YAML file.
