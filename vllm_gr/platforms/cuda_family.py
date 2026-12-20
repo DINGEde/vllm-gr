@@ -63,7 +63,8 @@ def check_and_update_gr_config(config: VllmConfig, platform_name: str = "CUDA") 
         # Keep the reduction order stable across independently compiled Beam engines.
         compilation.inductor_compile_config.setdefault("dynamic_scale_rblock", False)
     if (
-        gr.deployment.prefill_graph_enabled
+        platform_name == "ROCm"
+        and gr.deployment.prefill_graph_enabled
         and not config.model_config.enforce_eager
         and compilation.cudagraph_mode.has_full_cudagraphs()
         and config.cache_config.enable_extensible_kv_cache
@@ -72,11 +73,9 @@ def check_and_update_gr_config(config: VllmConfig, platform_name: str = "CUDA") 
             for size in gr.deployment.beam_batch_sizes
         )
     ):
-        # Keep multi-request Prefill graphs on the same KV allocation
-        # through cache sizing and replay.
+        # Preserve the existing ROCm policy independently of CUDA calibration.
         config.cache_config.enable_extensible_kv_cache = False
         logger.warning(
-            "Using the fixed %s KV cache for multi-request GR Prefill FULL graphs "
-            "to keep the capture allocation stable during replay.",
+            "Using the fixed %s KV cache for multi-request GR Prefill FULL graphs.",
             platform_name,
         )

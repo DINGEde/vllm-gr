@@ -14,6 +14,7 @@ from vllm.config.compilation import CompilationMode, CUDAGraphMode
 from tests.helpers.ascend_platform import AscendGRPlatform
 from tests.helpers.cuda_platform import CudaGRPlatform
 from tests.helpers.gr_config import table_constraint
+from tests.helpers.rocm_platform import RocmGRPlatform
 from vllm_gr.config import GRAttentionBackend, GRConfig
 from vllm_gr.config.models import DeploymentOptions
 
@@ -52,7 +53,7 @@ def test_cuda_runtime_patch_is_noop() -> None:
         "prefill_enabled",
         "mode",
         "backend",
-        "extensible",
+        "rocm_extensible",
     ),
     [
         pytest.param((4,), 4, None, True, CUDAGraphMode.FULL, "CUSTOM", False, id="full-multi"),
@@ -83,7 +84,7 @@ def test_cuda_prefill_cache_allocation(
     prefill_enabled: bool,
     mode: CUDAGraphMode,
     backend: str | None,
-    extensible: bool,
+    rocm_extensible: bool,
 ) -> None:
     config = SimpleNamespace(
         additional_config={},
@@ -103,9 +104,14 @@ def test_cuda_prefill_cache_allocation(
         ),
     ).write_to_vllm_config(config)
 
-    cuda.check_and_update_gr_config(config)
+    for requested in (False, True):
+        config.cache_config.enable_extensible_kv_cache = requested
+        cuda.check_and_update_gr_config(config)
+        assert config.cache_config.enable_extensible_kv_cache is requested
 
-    assert config.cache_config.enable_extensible_kv_cache is extensible
+    config.cache_config.enable_extensible_kv_cache = True
+    RocmGRPlatform().check_and_update_gr_config(config)
+    assert config.cache_config.enable_extensible_kv_cache is rocm_extensible
 
 
 @pytest.mark.l1  # type: ignore[misc]
