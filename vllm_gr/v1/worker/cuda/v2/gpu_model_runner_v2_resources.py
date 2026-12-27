@@ -11,6 +11,7 @@ import torch
 from vllm_gr.v1.beam.admission import beam_execution_batch_limit
 from vllm_gr.v1.worker.cuda.beam_decode_graph import BeamDecodeGraph
 from vllm_gr.v1.worker.cuda.gr_inputs import GRInputBuffers
+from vllm_gr.v1.worker.cuda.stage_capture import CaptureRefusal
 
 
 class V2InputBuffers(GRInputBuffers):
@@ -43,13 +44,49 @@ class V2RuntimeState:
     """
 
     inputs: V2InputBuffers | None = None
-    startup_failures: dict[int, str] | None = None
-    startup_shape_failures: dict[tuple[int, int], str] = field(default_factory=dict)
-    startup_captured_shapes: set[tuple[int, int]] | None = None
-    runtime_failures: dict[tuple[int, ...], str] = field(default_factory=dict)
+    startup_max_width: int | None = None
+    startup_shape_failures: dict[tuple[int, int], CaptureRefusal] = field(default_factory=dict)
+    runtime_failures: dict[tuple[int, ...], CaptureRefusal] = field(default_factory=dict)
     capture_failed: bool = False
-    capture_error: str | None = None
     graphs_discarded: bool = False
+
+    @property
+    def startup_failures(self) -> dict[int, str] | None:
+        """Expose peak-width diagnostics in deployment order after startup."""
+        if self.startup_max_width is None:
+            return None
+        return {
+            batch: refusal.reason
+            for (batch, width), refusal in self.startup_shape_failures.items()
+            if width == self.startup_max_width
+        }
+
+    @property
+    def capture_error(self) -> str | None:
+        first = next(iter(self.startup_shape_failures.values()), None)
+        return first.reason if first else None
+
+    @property
+    def deferred_widths(self) -> set[int]:
+        return {
+            width
+            for (_, width), refusal in self.startup_shape_failures.items()
+            if refusal.stream_unavailable
+        }
+
+    def startup_refusal(self, batch: int, width: int, bucket: int) -> CaptureRefusal | None:
+        refusal = self.startup_shape_failures.get((batch, width))
+        # Stream availability belongs to the exact signature. An unsupported
+        # startup operation still disables every prefix for this shape.
+        if bucket and refusal is not None and refusal.stream_unavailable:
+            return None
+        return refusal
+
+    def discard_graphs(self) -> None:
+        # Replaced buffers invalidate runtime refusals. Startup reservations
+        # remain visible until their own bucket-zero capture succeeds.
+        self.graphs_discarded = True
+        self.runtime_failures.clear()
 
 
 def get_v2_runtime(worker: Any) -> V2RuntimeState:
@@ -143,8 +180,8 @@ def close_v2_runtime(runner: Any) -> None:
     """Retire a drained graph generation while keeping model-owned projection bindings.
 
     Startup profiling and the serialized lifecycle caller must stop dispatches
-    and consume receipts first. This does not drain, cancel or add a GPU fence;
-    a live borrower is rejected before any runtime reference is changed.
+    and consume receipts first. A live borrower is rejected before any runtime
+    reference is changed. Decode retirement fences GPU work before stream reuse.
     Weight-only updates keep their existing model-owned cache refresh path.
     """
     from vllm_gr.v1.worker.cuda.head_projection import close_head_slice_workspace
@@ -209,7 +246,7 @@ def capture_multibatch_forward(
         capture_widths = (max_width, *extra_widths)
         total_shapes = len(batches) * len(capture_widths)
         runtime = get_v2_runtime(worker)
-        if runtime.startup_failures is not None:
+        if runtime.startup_max_width is not None:
             owner = getattr(worker, "_gr_gpu_stage_runner", None)
             if owner is None or not owner.closed:
                 raise RuntimeError(
@@ -220,12 +257,8 @@ def capture_multibatch_forward(
             failed_count = 0
             for width in capture_widths:
                 for batch in batches:
-                    failed = (
-                        batch in runtime.startup_failures
-                        if width == max_width
-                        else (batch, width) in runtime.startup_shape_failures
-                    )
-                    if failed:
+                    shape = (batch, width)
+                    if shape in runtime.startup_shape_failures or shape in runtime.runtime_failures:
                         failed_count += 1
                     elif graph is None or not graph.select(batch, width).ready:
                         raise RuntimeError("Published Decode graph is not ready")
@@ -234,7 +267,7 @@ def capture_multibatch_forward(
             raise RuntimeError(
                 "Asynchronous scheduling startup encountered an incomplete capture state"
             )
-        failures, shape_failures = _capture_batch_shapes(
+        shape_failures = _capture_batch_shapes(
             worker,
             batches,
             capture_widths,
@@ -243,14 +276,7 @@ def capture_multibatch_forward(
             allow_eager_fallback=allow_eager_fallback,
             log_radix_summary=not profile_only,
         )
-        runtime.startup_failures = failures
+        runtime.startup_max_width = max_width
         runtime.startup_shape_failures = shape_failures
-        runtime.startup_captured_shapes = {
-            (batch, width)
-            for width in capture_widths
-            for batch in batches
-            if (batch, width) not in shape_failures
-        }
         runtime.capture_failed = len(shape_failures) == total_shapes
-        runtime.capture_error = next(iter(shape_failures.values()), None)
-        return len(shape_failures) < total_shapes
+        return not runtime.capture_failed

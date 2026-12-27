@@ -14,6 +14,7 @@ from vllm_gr.config import GRConfig
 from vllm_gr.config.models import DeploymentOptions
 from vllm_gr.v1.worker.cuda.beam_decode_graph import BeamDecodeCaptureUnsupported
 from vllm_gr.v1.worker.cuda.gpu_dynamic_beam import uses_dynamic_beam
+from vllm_gr.v1.worker.cuda.stage_capture import CaptureRefusal
 from vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 import CudaStageHooksV2
 from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import (
     V2RuntimeState,
@@ -60,7 +61,7 @@ def test_discard_dynamic_graphs_drops_runtime_capture_refusals():
     graph = Mock()
     worker = SimpleNamespace(
         _beam_decode_graph=graph,
-        _gr_v2_runtime=V2RuntimeState(runtime_failures={(1, 4): "capture refused"}),
+        _gr_v2_runtime=V2RuntimeState(runtime_failures={(1, 4): CaptureRefusal("capture refused")}),
     )
     context = SimpleNamespace(registry=SimpleNamespace(num_active_sessions=0))
     discard_dynamic_graphs(worker, context)
@@ -122,6 +123,10 @@ def test_runtime_capture_recovery(monkeypatch, failure):
     graph.capture.side_effect = error
     hooks = CudaStageHooksV2(worker)
     monkeypatch.setattr(hooks, "decode_graph", Mock(return_value=graph))
+    monkeypatch.setattr(torch.cuda, "current_stream", Mock())
+    monkeypatch.setattr(
+        "vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2.capture_stream_pool", lambda _: None
+    )
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: failure == "capturing")
     sync = Mock(side_effect=RuntimeError("unhealthy") if failure == "unhealthy" else None)
     monkeypatch.setattr(torch.accelerator, "synchronize", sync)

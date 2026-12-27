@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import GPUBeamStageRunner
+from vllm_gr.v1.worker.cuda.stage_capture import CaptureRefusal
 from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import (
     close_v2_runtime,
     get_v2_runtime,
@@ -50,8 +51,9 @@ def _worker() -> SimpleNamespace:
         constraint_backend=SimpleNamespace(close=Mock()),
     )
     runtime = get_v2_runtime(worker)
-    runtime.startup_failures = {2: "startup refused"}
-    runtime.runtime_failures[(1, 4)] = "runtime refused"
+    runtime.startup_max_width = 4
+    runtime.startup_shape_failures[2, 4] = CaptureRefusal("startup refused")
+    runtime.runtime_failures[(1, 4)] = CaptureRefusal("runtime refused")
     runtime.capture_failed = True
     return worker
 

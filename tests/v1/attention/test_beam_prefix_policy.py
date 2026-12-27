@@ -40,6 +40,8 @@ def test_length_graphs_do_not_alias_and_new_storage_invalidates_all_buckets():
     graph.wrapper = SimpleNamespace(concrete_cudagraph_entries={})
     graph._registries = {}
     graph._bindings = {}
+    graph._streams = {}
+    graph._cleanup = {}
     graph.worker = SimpleNamespace()
     for bucket in (1024, 16384):
         graph.select(4, 128, bucket)
@@ -57,9 +59,13 @@ def test_length_graphs_do_not_alias_and_new_storage_invalidates_all_buckets():
 def test_fixed_width_v2_captures_a_new_length_bucket(monkeypatch):
     from unittest.mock import Mock
 
-    from vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 import CudaStageHooksV2
+    from vllm_gr.v1.worker.cuda.v2 import gpu_beam_stage_runner_v2 as stage
 
+    pool = Mock()
+    monkeypatch.setattr("torch.cuda.current_stream", Mock())
+    monkeypatch.setattr(stage, "capture_stream_pool", lambda _: pool)
     worker = SimpleNamespace(
+        device="cuda",
         model_config=SimpleNamespace(enforce_eager=False),
         vllm_config=worker_config(
             GRConfig(beam_graph_enabled=True, deployment=DeploymentOptions(beam_batch_sizes=(1,)))
@@ -68,7 +74,7 @@ def test_fixed_width_v2_captures_a_new_length_bucket(monkeypatch):
     )
     graph = Mock(ready=False)
     graph.capture.side_effect = lambda *args, **kwargs: setattr(graph, "ready", True)
-    hooks = CudaStageHooksV2(worker)
+    hooks = stage.CudaStageHooksV2(worker)
     monkeypatch.setattr(hooks, "decode_graph", Mock(return_value=graph))
     owner = SimpleNamespace(
         bindings=(None,),
@@ -86,6 +92,7 @@ def test_fixed_width_v2_captures_a_new_length_bucket(monkeypatch):
     assert hooks.decode_logits(owner) == "logits"
     assert hooks.decode_logits(owner) == "logits"
     graph.select.assert_called_with(1, 128, 1024)
+    pool.can_retry.assert_called_once_with(graph.signature)
     graph.capture.assert_called_once_with(owner._forward_hidden, persistent_install=False)
     assert graph.replay.call_count == 2
     owner._forward.assert_not_called()

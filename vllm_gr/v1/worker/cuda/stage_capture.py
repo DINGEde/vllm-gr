@@ -4,17 +4,14 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import torch
 
 from vllm_gr.logger import init_logger
-from vllm_gr.v1.beam.batch_contracts import (
-    BeamBatchParams,
-    BeamOutputOptions,
-)
+from vllm_gr.v1.beam.batch_contracts import BeamBatchParams, BeamOutputOptions
 from vllm_gr.v1.beam.dispatch import (
     GR_STAGE_OUTPUT_ATTR,
     GRDeviceStateRef,
@@ -27,6 +24,14 @@ if TYPE_CHECKING:
     from vllm_gr.v1.worker.cuda.gpu_stage_hooks import CudaStageHooksType
 
 logger = init_logger(__name__)
+
+
+@dataclass(frozen=True)
+class CaptureRefusal:
+    """Keep only the reason and recovery policy, never a capture traceback."""
+
+    reason: str
+    stream_unavailable: bool = False
 
 
 def _ordered_capture_shapes(
@@ -43,31 +48,6 @@ def _ordered_capture_shapes(
     )
 
 
-def _capture_batches(
-    worker: Any,
-    batches: tuple[int, ...],
-    *,
-    hooks_type: CudaStageHooksType,
-    allow_eager_fallback: bool,
-    log_radix_summary: bool = True,
-) -> dict[int, str]:
-    from vllm_gr.v1.worker.gr_context import _get_gr_config
-
-    max_width = _get_gr_config(worker).beam_max_width
-    if max_width is None:
-        raise ValueError("Decode startup capture requires beam_max_width")
-    failures, _ = _capture_batch_shapes(
-        worker,
-        batches,
-        (max_width,),
-        max_width=max_width,
-        hooks_type=hooks_type,
-        allow_eager_fallback=allow_eager_fallback,
-        log_radix_summary=log_radix_summary,
-    )
-    return failures
-
-
 def _capture_batch_shapes(
     worker: Any,
     batches: tuple[int, ...],
@@ -77,7 +57,7 @@ def _capture_batch_shapes(
     hooks_type: CudaStageHooksType,
     allow_eager_fallback: bool,
     log_radix_summary: bool = True,
-) -> tuple[dict[int, str], dict[tuple[int, int], str]]:
+) -> dict[tuple[int, int], CaptureRefusal]:
     from vllm_gr.v1.attention.backends.beam_prefix_calibrate import (
         ensure_prefix_calibration,
     )
@@ -85,8 +65,7 @@ def _capture_batch_shapes(
     # Measure or load the device-local prefix cost model before Beam capture.
     # The probe needs the GPU to itself and degrades to no calibration on failure.
     ensure_prefix_calibration(worker)
-    failures: dict[int, str] = {}
-    shape_failures: dict[tuple[int, int], str] = {}
+    shape_failures: dict[tuple[int, int], CaptureRefusal] = {}
     radix_capture_rows: dict[tuple[int, int], bool] | None = {} if log_radix_summary else None
     # Warm up and capture the largest row count (B * W) first across both fixed
     # and dynamic plans so native scratch grows before smaller graphs bind it.
@@ -109,8 +88,6 @@ def _capture_batch_shapes(
             )
         if error is not None:
             shape_failures[(batch, width)] = error
-            if width == max_width:
-                failures[batch] = error
     if radix_capture_rows:
         captured = sum(radix_capture_rows.values())
         logger.info(
@@ -119,14 +96,12 @@ def _capture_batch_shapes(
             len(radix_capture_rows) - captured,
         )
     # Keep diagnostics, including the first failure, in deployment/config order.
-    ordered_failures = {batch: failures[batch] for batch in batches if batch in failures}
-    ordered_shape_failures = {
+    return {
         (batch, width): shape_failures[(batch, width)]
         for width in widths
         for batch in batches
         if (batch, width) in shape_failures
     }
-    return ordered_failures, ordered_shape_failures
 
 
 def _capture_batch(
@@ -137,9 +112,12 @@ def _capture_batch(
     allow_eager_fallback: bool,
     width: int | None = None,
     radix_capture_rows: dict[tuple[int, int], bool] | None = None,
-) -> str | None:
+) -> CaptureRefusal | None:
     """Capture the explicit batch selected by the V2 entry point."""
-    from vllm_gr.v1.worker.cuda.beam_decode_graph import BeamDecodeCaptureUnsupported
+    from vllm_gr.v1.worker.cuda.beam_capture_stream import (
+        BeamDecodeCaptureUnsupported,
+        BeamDecodeStreamUnavailable,
+    )
     from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import (
         get_stage_runner,
     )
@@ -227,12 +205,15 @@ def _capture_batch(
             except BeamDecodeCaptureUnsupported as error:
                 if not allow_eager_fallback:
                     raise
-                if torch.cuda.is_current_stream_capturing():
-                    raise RuntimeError("Decode capture did not leave capture mode") from error
-                # Failed capture ran on a side stream. Drain it before ending
-                # the dummy session; a device error here aborts startup.
-                torch.accelerator.synchronize(worker.device)
-                fallback_error = error
+                error.prepare_fallback(worker.device)
+                stream_unavailable = isinstance(error, BeamDecodeStreamUnavailable)
+                if stream_unavailable:
+                    # Acquisition failed before either warmup. Grow native scratch
+                    # before smaller graphs bind it, even for an eager-only shape.
+                    # A warmup error must abort startup, not become a refusal.
+                    owner._forward_hidden(False)
+                    owner._forward_hidden(False)
+                fallback_error = CaptureRefusal(str(error), stream_unavailable)
             workspace = owner.beam.workspace
             if capture_width == max_width and workspace.radix_scratch is not None:
                 for runner in owner.beam.runners:
@@ -263,9 +244,9 @@ def _capture_batch(
             "Using eager Decode for B=%d W=%d: %s",
             batch_size,
             capture_width,
-            fallback_error,
+            fallback_error.reason,
         )
-        return str(fallback_error)
+        return fallback_error
     if graph is None:
         raise RuntimeError("Decode capture completed without a graph candidate")
     # Publishing is the final step: no serving path can see this graph before

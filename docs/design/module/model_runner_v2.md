@@ -47,9 +47,11 @@ diagnostics. Changing the logical batch size, switching dynamic width
 schedules, or alternating between fixed and dynamic Beam requests selects a
 compatible graph or eager execution without discarding previously captured V2
 graphs. Uncaptured dynamic widths capture lazily against the same shared
-storage up to the 8-width cap; distinct widths beyond the cap run eager without
-evicting captured graphs, and unused dynamic KV stage pools are pruned between
-idle sessions. An unsupported capture can fall back per `(batch_size, width)`
+storage up to the 8-width cap. Live graphs and startup widths waiting for
+streams count toward the cap. A failed runtime capture reserves no slot.
+Additional widths run eager without evicting captured graphs. V2 prunes
+unused dynamic KV stage pools between idle sessions. An unsupported
+capture can fall back per `(batch_size, width)`
 shape after cleanup and a device-health check, and per-shape startup refusals
 are surfaced in `gr_graph_status()` under `fallback_shapes`. Losing a graph
 recorded as successfully captured at startup is an error and does not silently
@@ -63,6 +65,45 @@ before native graph capture. Destroying a temporary calibration graph can
 release a cuBLAS workspace on its capture stream. A Prefill graph captured
 earlier on that stream could then replay with a stale address. Decode startup
 reuses the worker's calibration result, including when calibration is disabled.
+
+On NVIDIA GPUs each live Beam Decode signature also holds a dedicated
+[capture stream](../../../vllm_gr/v1/worker/cuda/beam_capture_stream.py).
+PyTorch clears cuBLAS workspaces by capture stream when a graph is reset.
+Ordinary adapter switches reuse existing graphs. A new width or prefix
+bucket can still trigger a first capture during serving. If it fails,
+resetting the unpublished graph can invalidate a live Prefill or Decode
+graph that shares its stream, even without explicit eviction.
+
+The process retains up to 64 native handles per device. The allocator can
+still synchronize a handle when it unmaps expandable segments after engine
+shutdown. After consumers drain, retirement fences device work and resets
+the graph before returning the handle for reuse. Garbage collection only
+queues abandoned graphs for the next acquisition to fence and reset.
+If a capture failed before publishing its graph, a traceback can still hold
+that graph. Its stream stays unavailable and counts toward the limit.
+After two such losses for the same batch, width and prefix bucket, the
+device pool refuses further captures of that signature for the process
+lifetime, including across adapter and worker replacement. A successful
+warmup-only cleanup or published graph reset consumes no retry budget.
+
+If startup cannot acquire a stream, V2 still runs both eager warmups
+before smaller graphs can bind native scratch. A warmup error aborts startup.
+Before each lazy capture, V2 checks stream capacity and retry budget for
+the requested signature. If either is exhausted, it runs eager without
+attempting acquisition or synchronizing the device.
+A width-cap fallback leaves pending retries intact. Even if every startup
+capture was deferred, a healthy dynamic width can capture independently.
+Only a successful bucket-0 capture clears its startup fallback and replaces
+its width reservation with a live binding. A prefix graph can replay while
+bucket 0 remains unavailable, including when the stream pool is full.
+Other unsupported startup captures remain disabled
+for the affected batch and width. A tracked stream's
+retirement fence also serves as the fallback health check. A refusal
+during acquisition still requires a separate device check.
+
+At shutdown the CUDA platform resets the global graph pool on both the GR
+and vendor platform classes. Wrappers imported before worker startup may
+still read the vendor class when the next engine starts in the same process.
 
 CUDA and ROCm leave KV cache selection to vLLM for multi-request FULL graphs.
 Fixed KV can run a temporary graph memory profile before serving capture.

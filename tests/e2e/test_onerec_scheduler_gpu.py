@@ -735,7 +735,7 @@ def _completion_inputs(work_dir: Path) -> tuple[Any, ...]:
         max_num_batched_tokens=4096,
         # Automatic memory profiling differs between cold offline compilation
         # and an online engine loading that cache. Pair the actual KV capacity.
-        kv_cache_memory_bytes=8 * 1024**3,
+        kv_cache_memory_bytes=7 * 1024**3,
         # Pin the compiled kernel choice. `benchmark_combo_kernel` measures
         # candidate combo kernels at compile time and keeps the fastest, so two
         # engine startups can select different reduction orders and produce

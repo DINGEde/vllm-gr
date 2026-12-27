@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 
+import gc
+import weakref
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +13,7 @@ from vllm.config import CUDAGraphMode
 from vllm.model_executor.offloader import get_offloader
 
 from vllm_gr.v1.worker.cuda import beam_decode_graph as shared
+from vllm_gr.v1.worker.cuda.beam_capture_stream import CaptureStreamPool
 from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import (
     V2RuntimeState,
     get_v2_runtime,
@@ -144,6 +147,8 @@ def capture_graph(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Mock]:
     graph.width = 4
     graph.signature = shared.BeamDecodeGraphSignature(1, 4, 4)
     graph._bindings = {}
+    graph._streams = {}
+    graph._cleanup = {}
     graph._registries = {}
     graph.capture_inputs = None
     graph.capture_attention = None
@@ -153,13 +158,17 @@ def capture_graph(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Mock]:
         model=graph.original_model, _beam_context=object(), device="cuda"
     )
     entries: dict[Any, Any] = {}
+    graph._registries[graph.signature] = entries
     graph.wrapper = SimpleNamespace(
         concrete_cudagraph_entries=entries, clear_graphs=Mock(side_effect=entries.clear)
     )
     graph.installed = graph.capturing = False
     stream = Mock()
     monkeypatch.setattr(shared.torch.cuda, "current_stream", lambda _: stream)
-    monkeypatch.setattr(shared.torch.cuda, "Stream", lambda **kw: Mock())
+    pool = Mock()
+    pool.acquire.side_effect = lambda device, signature: Mock(device=device)
+    monkeypatch.setattr(shared, "capture_stream_pool", lambda _: pool)
+    monkeypatch.setattr(shared.torch.accelerator, "synchronize", Mock())
     monkeypatch.setattr(shared.torch.cuda, "stream", lambda _: nullcontext())
     monkeypatch.setattr(shared.torch.cuda, "graph_pool_handle", lambda: (0, 123))
     return graph, stream
@@ -274,7 +283,7 @@ def test_capture_model_install_policy_is_explicit(
     if fail_capture:
         with pytest.raises(RuntimeError, match="capture failed"):
             graph.capture(forward, persistent_install=persistent_install)
-        graph.wrapper.clear_graphs.assert_called_once()
+        assert not graph._streams and not entries
     else:
         graph.capture(forward, persistent_install=persistent_install)
         assert graph.ready
@@ -316,18 +325,243 @@ def test_only_supported_capture_phase_errors_can_request_recovery(
         if (capture and phase in ("capture", "restore")) or (not capture and phase == "warmup"):
             raise RuntimeError(message)
         if capture:
-            entries[graph.descriptor] = SimpleNamespace(cudagraph=object())
+            entries[graph.descriptor] = SimpleNamespace(cudagraph=Mock())
 
     with pytest.raises(RuntimeError) as raised:
         graph.capture(forward, persistent_install=False)
     assert isinstance(raised.value, shared.BeamDecodeCaptureUnsupported) is recoverable
     assert not graph.ready
-    graph.wrapper.clear_graphs.assert_called_once()
+    assert not graph._streams and not entries
     assert not graph.capturing
     assert graph.worker._beam_graph_keys == set()
     if phase != "restore":
         assert graph.worker.model is graph.original_model
         assert not graph.installed
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("phase", ["warmup", "unpublished", "published", "reset", "fence"])  # type: ignore[misc]
+def test_capture_failure_releases_only_proven_safe_streams(
+    capture_graph: tuple[Any, Mock], phase: str
+) -> None:
+    graph, stream = capture_graph
+    pool: Any = shared.capture_stream_pool(stream.device)
+    old = Mock()
+    new = Mock()
+
+    def register(native: Any) -> None:
+        graph.wrapper.concrete_cudagraph_entries[graph.descriptor] = SimpleNamespace(
+            cudagraph=native, output="survivor"
+        )
+
+    graph.select(1, 4)
+    graph.capture(lambda capture: register(old) if capture else None, persistent_install=False)
+    survivor = graph._streams[graph.signature]
+    graph.select(2, 4)
+    failure = RuntimeError(phase)
+
+    def fail(capture: bool) -> None:
+        if not capture and phase != "warmup":
+            return
+        if phase in ("published", "reset", "fence"):
+            register(new)
+        if phase == "reset":
+            new.reset.side_effect = failure
+        if phase == "fence":
+            shared.torch.accelerator.synchronize.side_effect = failure
+        raise failure
+
+    with pytest.raises(RuntimeError, match=phase):
+        graph.capture(fail, persistent_install=False)
+    assert not graph.ready and graph.signature not in graph._streams
+    assert graph.select(1, 4).replay() == "survivor"
+    old.reset.assert_not_called()
+    assert graph._streams == {graph.signature: survivor}
+    assert new.reset.call_count == int(phase in ("published", "reset"))
+    if phase in ("warmup", "published"):
+        pool.release.assert_called_once()
+        assert pool.release.call_args.args[0] is not survivor
+    else:
+        pool.release.assert_not_called()
+
+
+def _capture_buckets(graph: Any) -> list[Mock]:
+    graphs = []
+    for batch, bucket in ((1, 0), (1, 128), (2, 0), (2, 128)):
+        graph.select(batch, 4, bucket)
+        native = Mock()
+        graphs.append(native)
+
+        def forward(capture: bool, g: Any = native) -> None:
+            if capture:
+                graph.wrapper.concrete_cudagraph_entries[graph.descriptor] = SimpleNamespace(
+                    cudagraph=g
+                )
+
+        graph.capture(forward, persistent_install=False)
+    return graphs
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_geometry_reset_failure_retires_whole_group(capture_graph: tuple[Any, Mock]) -> None:
+    graph, stream = capture_graph
+    pool: Any = shared.capture_stream_pool(stream.device)
+    graphs = _capture_buckets(graph)
+    graphs[1].reset.side_effect = RuntimeError("reset failed")
+    with pytest.raises(RuntimeError, match="reset failed"):
+        graph.discard_geometry(1, 4)
+    shared.torch.accelerator.synchronize.assert_called_once_with(graph.worker.device)
+    pool.release.assert_not_called()
+    assert graph.signature == shared.BeamDecodeGraphSignature(1, 4, 4)
+    assert not graph.ready and not graph.select(1, 4, 128).ready
+    assert graph.select(2, 4).ready and graph.select(2, 4, 128).ready
+    assert {s.batch_size for s in graph._bindings} == {2}
+    assert len(graph._streams) == len(graph._cleanup) == len(graph._bindings) == 2
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_native_clear_retires_every_bucket_once(capture_graph: tuple[Any, Mock]) -> None:
+    graph, stream = capture_graph
+    pool: Any = shared.capture_stream_pool(stream.device)
+    graphs = _capture_buckets(graph)
+    streams = set(graph._streams.values())
+    assert len(streams) == 4
+    graph.discard_geometry(1, 4)
+    shared.torch.accelerator.synchronize.assert_called_once_with(graph.worker.device)
+    assert graph.select(2, 4).ready
+    assert graph.select(2, 4, 128).ready
+    for native in graphs[2:]:
+        native.reset.assert_not_called()
+    assert pool.release.call_count == 2
+    wrapper = object.__new__(shared._BeamDecodeModel)
+    wrapper.graph = graph
+
+    def assert_retired_once() -> None:
+        for native in graphs:
+            native.reset.assert_called_once_with()
+        assert pool.release.call_count == len(streams)
+        assert {c.args[0] for c in pool.release.call_args_list} == streams
+        assert not graph._streams and not graph._cleanup and not graph._bindings
+        assert not graph.ready and not any(graph._registries.values())
+
+    wrapper.clear_graphs()
+    assert_retired_once()
+    graph.clear()
+    assert_retired_once()
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("phase", ["fence", "reset"])  # type: ignore[misc]
+def test_failed_group_retirement_withholds_streams(
+    capture_graph: tuple[Any, Mock], phase: str
+) -> None:
+    graph, stream = capture_graph
+    pool: Any = shared.capture_stream_pool(stream.device)
+    graphs = _capture_buckets(graph)
+    fence = shared.torch.accelerator.synchronize
+    failure = RuntimeError(phase)
+    if phase == "fence":
+        fence.side_effect = failure
+    else:
+        # Fail after one successful reset, leaving later graphs untouched.
+        graphs[1].reset.side_effect = failure
+
+    with pytest.raises(RuntimeError, match=phase) as exc:
+        graph.clear()
+    assert exc.value is failure
+    assert not graph._streams and not graph._cleanup and not graph._bindings
+    assert not graph.worker._beam_graph_keys and not any(graph._registries.values())
+    pool.release.assert_not_called()
+
+    # Repeated shutdown must not retry a reset or release a withheld stream.
+    graph.clear()
+    fence.assert_called_once_with(graph.worker.device)
+    assert [g.reset.call_count for g in graphs] == (
+        [0, 0, 0, 0] if phase == "fence" else [1, 1, 0, 0]
+    )
+    pool.release.assert_not_called()
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_abandoned_graph_is_fenced_and_reset_outside_gc(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Owner:
+        pass
+
+    device = shared.torch.device("cuda:0")
+    pool = CaptureStreamPool()
+    native, side, calls = Mock(), Mock(), Mock()
+    calls.attach_mock(native, "native")
+    monkeypatch.setattr(shared.torch.accelerator, "synchronize", calls.sync)
+    owner = Owner()
+    ref = weakref.ref(owner)
+    cleanup = pool.watch(owner, side, native)
+    del owner
+    gc.collect()
+    assert ref() is None and not cleanup.alive
+    assert not calls.mock_calls
+    assert pool.acquire(device) is side
+    assert [event[0] for event in calls.mock_calls] == ["sync", "native.reset"]
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("acquired", [True, False])  # type: ignore[misc]
+def test_runtime_refusal_fences_once_through_dispatch(
+    capture_graph: tuple[Any, Mock], monkeypatch: pytest.MonkeyPatch, acquired: bool
+) -> None:
+    from tests.helpers.gr_config import worker_config
+    from vllm_gr.config import GRConfig
+    from vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 import CudaStageHooksV2
+
+    graph, stream = capture_graph
+    worker = graph.worker
+    worker.model_config = SimpleNamespace(enforce_eager=False)
+    worker.vllm_config = worker_config(GRConfig(beam_graph_enabled=True))
+    worker._beam_decode_graph = graph
+    pool: Any = shared.capture_stream_pool(stream.device)
+    if not acquired:
+        pool.acquire.side_effect = shared.BeamDecodeCaptureUnsupported("no stream")
+    monkeypatch.setattr(shared.torch.cuda, "is_current_stream_capturing", lambda: False)
+    discard = Mock(wraps=graph.discard_selected)
+    monkeypatch.setattr(graph, "discard_selected", discard)
+
+    def fail(capture: bool) -> None:
+        if capture:
+            raise RuntimeError("operation not permitted when stream is capturing")
+
+    owner = SimpleNamespace(
+        bindings=(None,),
+        inputs=SimpleNamespace(width=4),
+        dynamic=object(),
+        _forward=Mock(return_value="eager"),
+        _forward_hidden=fail,
+    )
+    assert CudaStageHooksV2(worker).decode_logits(owner) == "eager"
+    fence: Any = shared.torch.accelerator.synchronize
+    fence.assert_called_once_with(worker.device)
+    assert discard.call_count == int(not acquired)
+    assert not graph._streams and not graph.ready
+    pool.release.assert_not_called()
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_unpublished_budget_only_blocks_the_exact_signature() -> None:
+    pool = CaptureStreamPool()
+    device = shared.torch.device("cuda:0")
+    bad = shared.BeamDecodeGraphSignature(2, 32, 64, 512)
+    healthy = (
+        shared.BeamDecodeGraphSignature(2, 32, 64, 1024),
+        shared.BeamDecodeGraphSignature(2, 64, 128, 512),
+        shared.BeamDecodeGraphSignature(1, 64, 64, 512),
+    )
+    for _ in range(pool.MAX_UNPUBLISHED):
+        pool.quarantine(bad)
+    side = Mock()
+    pool.release(side)
+    with pytest.raises(shared.BeamDecodeCaptureUnsupported, match="unpublished"):
+        pool.acquire(device, bad)
+    for signature in healthy:
+        assert pool.acquire(device, signature) is side
+        pool.release(side)
 
 
 pytestmark = pytest.mark.cpu_test

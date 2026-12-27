@@ -22,6 +22,21 @@ cuda = CudaGRPlatform()
 
 
 @pytest.mark.l1  # type: ignore[misc]
+def test_cuda_shutdown_rotates_both_native_and_gr_graph_pools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vllm_gr.platforms.cuda import platform
+
+    vendor = platform.CudaPlatform()
+    monkeypatch.setattr(platform, "get_vendor_platform", lambda: vendor)
+    monkeypatch.setattr(type(vendor), "_global_graph_pool", (0, 1))
+    monkeypatch.setattr(CudaGRPlatform, "_global_graph_pool", (0, 2))
+    cuda.reset_global_graph_pool()
+    assert type(vendor)._global_graph_pool is None
+    assert CudaGRPlatform._global_graph_pool is None
+
+
+@pytest.mark.l1  # type: ignore[misc]
 def test_cuda_encoder_only_runner_uses_native_factory(monkeypatch: pytest.MonkeyPatch) -> None:
     from vllm.platforms import current_platform
 

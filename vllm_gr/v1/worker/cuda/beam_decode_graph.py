@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -18,11 +19,13 @@ from vllm.forward_context import (
 )
 from vllm.model_executor.offloader import get_offloader
 
+from vllm_gr.v1.worker.cuda.beam_capture_stream import (
+    BeamDecodeCaptureUnsupported as BeamDecodeCaptureUnsupported,
+)
+from vllm_gr.v1.worker.cuda.beam_capture_stream import (
+    capture_stream_pool,
+)
 from vllm_gr.v1.worker.cudagraph_capture import is_recoverable_capture_error
-
-
-class BeamDecodeCaptureUnsupported(RuntimeError):
-    """Capture was refused; startup must still verify cleanup and device health."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +64,8 @@ class BeamDecodeGraph:
         self.capture_inputs: Any = None
         self.capture_attention: Any = None
         self._bindings: dict[BeamDecodeGraphSignature, tuple[Any, Any, Any]] = {}
+        self._streams: dict[BeamDecodeGraphSignature, torch.cuda.Stream] = {}
+        self._cleanup: dict[BeamDecodeGraphSignature, weakref.finalize] = {}
         self.capturing = False
         self.original_model = worker.model
         runnable = worker.model
@@ -100,17 +105,62 @@ class BeamDecodeGraph:
 
     def discard_geometry(self, batch_size: int, beam_width: int) -> None:
         """New input storage invalidates every length bucket for this geometry."""
-        for signature in tuple(self._registries):
-            if (signature.batch_size, signature.beam_width) == (batch_size, beam_width):
-                self.select(batch_size, beam_width, signature.prefix_bucket).discard_selected()
-        self.select(batch_size, beam_width)
+        matching = tuple(
+            key
+            for key in self._registries
+            if (key.batch_size, key.beam_width) == (batch_size, beam_width)
+        )
+        try:
+            self._retire(matching)
+        finally:
+            self.select(batch_size, beam_width)
 
     def discard_selected(self) -> None:
         """Drop a capture whose fixed input addresses cannot be reused."""
-        self.wrapper.concrete_cudagraph_entries.pop(self.descriptor, None)
-        self._bindings.pop(self.signature, None)
-        self.capture_inputs = self.capture_attention = None
-        self.worker._beam_graph_keys = {signature.num_model_rows for signature in self._bindings}
+        self._retire((self.signature,))
+
+    def _retire(
+        self, signatures: tuple[BeamDecodeGraphSignature, ...], *, warmup_only: bool = False
+    ) -> None:
+        # Callers serialize dispatch and retire output consumers. Replay may
+        # have run on a different stream, so fence once for the whole group.
+        # On a failed fence/reset leave the affected stream out of the pool.
+        reusable: list[torch.cuda.Stream] = []
+        try:
+            if any(key in self._streams for key in signatures):
+                torch.accelerator.synchronize(self.worker.device)
+            for key in signatures:
+                side = self._streams.get(key)
+                if side is None:
+                    continue
+                reset = False
+                for entry in self._registries[key].values():
+                    if entry.cudagraph is not None:
+                        entry.cudagraph.reset()
+                        reset = True
+                # vLLM publishes the graph only after capture. A traceback
+                # can keep an unpublished graph alive and its eventual reset
+                # would clear a subsequent user's cuBLAS workspace.
+                if reset or warmup_only:
+                    reusable.append(side)
+                else:
+                    pool = capture_stream_pool(side.device)
+                    assert pool is not None
+                    pool.quarantine(key)
+        finally:
+            for key in signatures:
+                cleanup = self._cleanup.pop(key, None)
+                if cleanup is not None:
+                    cleanup.detach()
+                self._streams.pop(key, None)
+                self._registries[key].clear()
+                self._bindings.pop(key, None)
+            self.capture_inputs = self.capture_attention = None
+            self.worker._beam_graph_keys = {s.num_model_rows for s in self._bindings}
+        for side in reusable:
+            pool = capture_stream_pool(side.device)
+            assert pool is not None
+            pool.release(side)
 
     def _check_context(self) -> None:
         if self.context is not self.worker._beam_context:
@@ -135,14 +185,10 @@ class BeamDecodeGraph:
         self.installed = False
 
     def clear(self) -> None:
-        """Discard graph entries and captured views after an aborted startup."""
-        for entries in self._registries.values():
-            entries.clear()
+        """Retire all Decode captures, including non-selected signatures."""
+        self._retire(tuple(self._registries))
         self._registries.clear()
-        self.wrapper.clear_graphs()
-        self._bindings.clear()
-        self.capture_inputs = self.capture_attention = None
-        self.worker._beam_graph_keys = set()
+        self._registries[self.signature] = self.wrapper.concrete_cudagraph_entries
 
     # Torch is external to the checked GR boundary.
     @torch.inference_mode()  # type: ignore[misc]
@@ -171,16 +217,23 @@ class BeamDecodeGraph:
             self.install()
         self.context = self.worker._beam_context
         stream = torch.cuda.current_stream(self.worker.device)
-        side = torch.cuda.Stream(device=self.worker.device)
-        side.wait_stream(stream)
+        pool = capture_stream_pool(stream.device)
+        if pool is None:
+            side = torch.cuda.Stream(device=self.worker.device)
+        else:
+            side = pool.acquire(stream.device, self.signature)
+            self._streams[self.signature] = side
+        warmup_only = True
         self.capturing = True
         try:
+            side.wait_stream(stream)
             with torch.cuda.stream(side):
                 if not persistent_install:
                     self.install()
                 try:
                     forward(False)
                     forward(False)
+                    warmup_only = False
                     try:
                         forward(True)
                     except RuntimeError as error:
@@ -197,6 +250,9 @@ class BeamDecodeGraph:
             stream.synchronize()
             if not self.ready:
                 raise RuntimeError("Beam Forward did not register its startup CUDA graph")
+            if pool is not None:
+                native = self.wrapper.concrete_cudagraph_entries[self.descriptor].cudagraph
+                self._cleanup[self.signature] = pool.watch(self, side, native)
             self._bindings[self.signature] = (
                 self.context,
                 self.capture_inputs,
@@ -205,14 +261,10 @@ class BeamDecodeGraph:
             self.worker._beam_graph_keys = {
                 signature.num_model_rows for signature in self._bindings
             }
-        except Exception:
-            if self._bindings:
-                # A failed capture of another batch size must not evict graphs
-                # already bound to a successfully captured signature.
-                self.wrapper.concrete_cudagraph_entries.pop(self.descriptor, None)
-                self.capture_inputs = self.capture_attention = None
-            else:
-                self.clear()
+        except BaseException as error:
+            self._retire((self.signature,), warmup_only=warmup_only)
+            if pool is not None and isinstance(error, BeamDecodeCaptureUnsupported):
+                error.retired = True
             raise
         finally:
             self.capturing = False
@@ -268,6 +320,10 @@ class _BeamDecodeModel(CUDAGraphWrapper):  # type: ignore[misc]
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.graph.original_model, name)
+
+    def clear_graphs(self) -> None:
+        # vLLM's global wrapper cleanup must also retire non-selected captures.
+        self.graph.clear()
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         if is_forward_context_available():

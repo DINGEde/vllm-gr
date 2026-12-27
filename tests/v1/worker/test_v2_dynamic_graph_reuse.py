@@ -40,6 +40,7 @@ from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import (
 )
 from vllm_gr.v1.worker.cuda.gpu_dynamic_beam import GPUDynamicBeam
 from vllm_gr.v1.worker.cuda.gr_inputs import GRInputBuffers, PreparedGRInputs
+from vllm_gr.v1.worker.cuda.stage_capture import CaptureRefusal
 from vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 import (
     CudaStageHooksV2,
     should_replay_decode_graph_v2,
@@ -315,6 +316,7 @@ def test_v2_decode_logits_enforces_width_cap_without_discarding_existing_graphs(
     graph = Mock(ready=False, _bindings=dict(existing_bindings))
     hooks = CudaStageHooksV2(worker)
     monkeypatch.setattr(hooks, "decode_graph", Mock(return_value=graph))
+    monkeypatch.setattr(torch.cuda, "current_stream", Mock())
 
     # A 9th distinct width (W=2) runs eager without capturing or discarding.
     meta_cap = _decode_metadata(batch_size=1, max_width=16, dynamic_widths=(2, 2, 1), stage_index=1)
@@ -402,12 +404,12 @@ def test_v2_startup_precaptures_beam_graph_widths_matrix_and_tracks_shape_failur
         allow_eager_fallback: bool,
         width: int | None = None,
         radix_capture_rows: dict[tuple[int, int], bool] | None = None,
-    ) -> str | None:
+    ) -> CaptureRefusal | None:
         assert hooks_type is CudaStageHooksV2
         captured_calls.append((batch_size, width))
         effective_width = 16 if width is None else width
         if (batch_size, effective_width) == (2, 8):
-            return "shape (2, 8) unsupported"
+            return CaptureRefusal("shape (2, 8) unsupported")
         ready_shapes.add((batch_size, effective_width))
         return None
 
@@ -425,8 +427,8 @@ def test_v2_startup_precaptures_beam_graph_widths_matrix_and_tracks_shape_failur
     ]
     runtime = get_v2_runtime(worker)
     assert runtime.startup_failures == {}
-    assert runtime.startup_shape_failures == {(2, 8): "shape (2, 8) unsupported"}
-    assert runtime.startup_captured_shapes == {(1, 16), (2, 16), (1, 8), (1, 4), (2, 4)}
+    assert runtime.startup_shape_failures == {(2, 8): CaptureRefusal("shape (2, 8) unsupported")}
+    assert ready_shapes == {(1, 16), (2, 16), (1, 8), (1, 4), (2, 4)}
     assert runtime.capture_failed is False
 
     # Readiness graph status preserves batch keys and surfaces per-shape refusals.
@@ -458,7 +460,6 @@ def test_v2_startup_capture_order_prevents_scratch_growth_and_preserves_diagnost
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Shared descending row-count order keeps native scratch stable and preserves failure order."""
-    from vllm_gr.v1.worker.cuda.stage_capture import _capture_batches
 
     cfg = GRConfig(
         beam_graph_enabled=True,
@@ -475,16 +476,16 @@ def test_v2_startup_capture_order_prevents_scratch_growth_and_preserves_diagnost
     )
     monkeypatch.setattr("vllm_gr.v1.worker.gr_startup._capture_enabled", lambda _worker: True)
 
-    def make_worker() -> SimpleNamespace:
+    def make_worker(config: GRConfig = cfg) -> SimpleNamespace:
         return SimpleNamespace(
             device="cuda:0",
             model_config=SimpleNamespace(enforce_eager=False),
             vllm_config=worker_config(
-                cfg, SimpleNamespace(scheduler_config=SimpleNamespace(max_num_seqs=4))
+                config, SimpleNamespace(scheduler_config=SimpleNamespace(max_num_seqs=4))
             ),
         )
 
-    # 1. Fixed plan (_capture_batches) shares descending capture order and
+    # 1. The fixed plan shares descending capture order and
     # preserves deployment order for reported failures.
     fixed_calls: list[int] = []
 
@@ -496,18 +497,16 @@ def test_v2_startup_capture_order_prevents_scratch_growth_and_preserves_diagnost
         allow_eager_fallback: bool,
         width: int | None = None,
         radix_capture_rows: dict[tuple[int, int], bool] | None = None,
-    ) -> str | None:
+    ) -> CaptureRefusal | None:
         assert width is None
         fixed_calls.append(batch_size)
-        return f"unsupported B={batch_size}"
+        return CaptureRefusal(f"unsupported B={batch_size}")
 
     monkeypatch.setattr("vllm_gr.v1.worker.cuda.stage_capture._capture_batch", fixed_capture)
-    fixed_failures = _capture_batches(
-        make_worker(),
-        (1, 2, 4),
-        hooks_type=CudaStageHooksV2,
-        allow_eager_fallback=True,
-    )
+    fixed_worker = make_worker(replace(cfg, beam_graph_widths=None))
+    assert not capture_multibatch_forward(fixed_worker)
+    fixed_failures = get_v2_runtime(fixed_worker).startup_failures
+    assert fixed_failures is not None
     assert fixed_calls == [4, 2, 1]
     assert list(fixed_failures) == [1, 2, 4]
     assert next(iter(fixed_failures.values())) == "unsupported B=1"
@@ -536,11 +535,11 @@ def test_v2_startup_capture_order_prevents_scratch_growth_and_preserves_diagnost
         allow_eager_fallback: bool,
         width: int | None = None,
         radix_capture_rows: dict[tuple[int, int], bool] | None = None,
-    ) -> str | None:
+    ) -> CaptureRefusal | None:
         dynamic_calls.append((batch_size, width))
         effective_width = 16 if width is None else width
         if (batch_size, effective_width) in {(4, 16), (2, 8)}:
-            return f"unsupported B={batch_size} W={effective_width}"
+            return CaptureRefusal(f"unsupported B={batch_size} W={effective_width}")
         scratch = ensure_scratch(batch_size * effective_width)
         captured_ptrs[(batch_size, effective_width)] = scratch.data_ptr()
         return None
@@ -575,9 +574,9 @@ def test_v2_startup_capture_order_prevents_scratch_growth_and_preserves_diagnost
         allow_eager_fallback: bool,
         width: int | None = None,
         radix_capture_rows: dict[tuple[int, int], bool] | None = None,
-    ) -> str:
+    ) -> CaptureRefusal:
         effective_width = 16 if width is None else width
-        return f"unsupported B={batch_size} W={effective_width}"
+        return CaptureRefusal(f"unsupported B={batch_size} W={effective_width}")
 
     monkeypatch.setattr("vllm_gr.v1.worker.cuda.stage_capture._capture_batch", refuse_all)
     assert capture_multibatch_forward(all_fail_worker) is False
@@ -631,9 +630,13 @@ def test_v2_decode_logits_refuses_silent_recapture_for_missing_startup_shape(
         allow_eager_fallback: bool,
         width: int | None = None,
         radix_capture_rows: dict[tuple[int, int], bool] | None = None,
-    ) -> str | None:
+    ) -> CaptureRefusal | None:
         effective_width = 16 if width is None else width
-        return "shape (2, 8) unsupported" if (batch_size, effective_width) == (2, 8) else None
+        return (
+            CaptureRefusal("shape (2, 8) unsupported")
+            if (batch_size, effective_width) == (2, 8)
+            else None
+        )
 
     monkeypatch.setattr("vllm_gr.v1.worker.cuda.stage_capture._capture_batch", fake_capture_batch)
     assert capture_multibatch_forward(worker) is True
@@ -676,22 +679,14 @@ def test_v2_decode_logits_refuses_silent_recapture_for_missing_startup_shape(
         hooks.decode_logits(owner_lost_peak)
     missing_graph.capture.assert_not_called()
 
-    # 3. Same invariant holds if startup_failures was populated without startup_captured_shapes.
-    runtime = get_v2_runtime(worker)
-    saved_shapes = runtime.startup_captured_shapes
-    runtime.startup_captured_shapes = None
-    with pytest.raises(RuntimeError, match="Published Decode graph is not ready"):
-        hooks.decode_logits(owner_lost_subwidth)
-    missing_graph.capture.assert_not_called()
-    runtime.startup_captured_shapes = saved_shapes
-
-    # 4. A startup-refused shape (2, 8) falls back to eager without attempting capture.
+    # 3. A startup-refused shape (2, 8) falls back to eager without attempting capture.
     owner_refused = make_owner(2, (8, 4, 2), bucket=0)
     assert hooks.decode_logits(owner_refused) == "eager"
     missing_graph.capture.assert_not_called()
     owner_refused._forward.assert_called_once()
+    monkeypatch.setattr(torch.cuda, "current_stream", Mock())
 
-    # 5. A nonzero prefix-length bucket for (1, 4) is still allowed to capture lazily.
+    # 4. A nonzero prefix-length bucket for (1, 4) is still allowed to capture lazily.
     bucket_graph = Mock(ready=False, _bindings={})
     bucket_graph.capture.side_effect = lambda *_a, **_k: setattr(bucket_graph, "ready", True)
     bucket_graph.replay.return_value = "bucket-hidden"
@@ -701,7 +696,7 @@ def test_v2_decode_logits_refuses_silent_recapture_for_missing_startup_shape(
     bucket_graph.select.assert_called_once_with(1, 4, 512)
     bucket_graph.capture.assert_called_once()
 
-    # 6. An uncaptured ad-hoc dynamic width (1, 2) at bucket 0 still captures lazily.
+    # 5. An uncaptured ad-hoc dynamic width (1, 2) at bucket 0 still captures lazily.
     adhoc_graph = Mock(ready=False, _bindings={})
     adhoc_graph.capture.side_effect = lambda *_a, **_k: setattr(adhoc_graph, "ready", True)
     adhoc_graph.replay.return_value = "adhoc-hidden"
@@ -711,13 +706,224 @@ def test_v2_decode_logits_refuses_silent_recapture_for_missing_startup_shape(
     adhoc_graph.capture.assert_called_once()
 
 
+@pytest.mark.parametrize("startup", [False, True])  # type: ignore[misc]
+def test_only_deferred_startup_widths_reserve_a_capture_slot(
+    monkeypatch: pytest.MonkeyPatch, startup: bool
+) -> None:
+    import vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 as stage
+
+    cfg = GRConfig(
+        beam_graph_enabled=True, beam_max_width=16, beam_graph_widths=(9,) if startup else None
+    )
+    worker = SimpleNamespace(
+        device="cuda",
+        model_config=SimpleNamespace(enforce_eager=False),
+        vllm_config=worker_config(cfg),
+    )
+    hooks = CudaStageHooksV2(worker)
+    runtime = get_v2_runtime(worker)
+    runtime.startup_max_width = 16
+    if startup:
+        runtime.startup_shape_failures[1, 9] = CaptureRefusal("pool full", True)
+    else:
+        runtime.runtime_failures[1, 9] = CaptureRefusal("unpublished capture limit", True)
+    monkeypatch.setattr(torch.cuda, "current_stream", Mock())
+
+    # Seven live widths. Only a planned W9 can reserve the last slot ahead of W8.
+    bindings = {BeamDecodeGraphSignature(1, w, w): () for w in range(10, 17)}
+    graph = Mock(ready=False, _bindings=bindings)
+    graph.capture.side_effect = lambda *a, **kw: setattr(graph, "ready", True)
+    graph.replay.return_value = "replayed"
+    monkeypatch.setattr(hooks, "decode_graph", Mock(return_value=graph))
+    monkeypatch.setattr(stage, "_hidden_logits", lambda owner, hidden: hidden)
+    owner = SimpleNamespace(
+        bindings=(None,),
+        inputs=SimpleNamespace(width=16),
+        prepared=SimpleNamespace(batch_view=SimpleNamespace(input_width=8)),
+        dynamic=object(),
+        _forward=Mock(return_value="eager"),
+        _forward_hidden=Mock(),
+    )
+    if startup:
+        assert hooks.decode_logits(owner) == "eager"
+        graph.capture.assert_not_called()
+    else:
+        assert hooks.decode_logits(owner) == "replayed"
+        graph.capture.assert_called_once()
+        assert (1, 9) in runtime.runtime_failures
+        assert runtime.runtime_failures[1, 9].stream_unavailable
+
+
+@pytest.fixture  # type: ignore[misc]
+def deferred_decode(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Drive V2 dispatch from a real startup refusal with only CUDA operations stubbed."""
+    import vllm_gr.v1.worker.cuda.v2.gpu_beam_stage_runner_v2 as stage
+
+    cfg = GRConfig(
+        beam_graph_enabled=True,
+        beam_max_width=16,
+        deployment=DeploymentOptions(beam_batch_sizes=(1,)),
+    )
+    worker = SimpleNamespace(
+        model_config=SimpleNamespace(enforce_eager=False),
+        vllm_config=worker_config(
+            cfg, SimpleNamespace(scheduler_config=SimpleNamespace(max_num_seqs=1))
+        ),
+        device="cuda",
+    )
+    monkeypatch.setattr("vllm_gr.v1.worker.gr_startup._capture_enabled", lambda w: True)
+    monkeypatch.setattr(
+        "vllm_gr.v1.attention.backends.beam_prefix_calibrate.ensure_prefix_calibration",
+        lambda w: None,
+    )
+    monkeypatch.setattr(
+        "vllm_gr.v1.worker.cuda.stage_capture._capture_batch",
+        Mock(return_value=CaptureRefusal("pool full", True)),
+    )
+    assert not capture_multibatch_forward(worker)
+    hooks = CudaStageHooksV2(worker)
+    owner = worker._gr_gpu_stage_runner = SimpleNamespace(
+        hooks=hooks,
+        closed=True,
+        bindings=(None,),
+        inputs=SimpleNamespace(width=16),
+        metadata=SimpleNamespace(prefix_length_bucket=0),
+        dynamic=None,
+        _forward_hidden=Mock(),
+        _forward=Mock(return_value="eager"),
+    )
+    pool = Mock()
+    pool.can_retry.return_value = True
+    monkeypatch.setattr(stage, "capture_stream_pool", lambda device: pool)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device: worker)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.accelerator, "synchronize", Mock())
+    monkeypatch.setattr(stage, "_hidden_logits", lambda owner, hidden: hidden)
+    graph = worker._beam_decode_graph = Mock(_bindings={})
+    graph.replay.return_value = "replayed"
+
+    def select(batch: int, width: int, bucket: int = 0) -> Mock:
+        graph.signature = BeamDecodeGraphSignature(batch, width, batch * width, bucket)
+        graph.ready = graph.signature in graph._bindings
+        return graph
+
+    def capture(*args: Any, **kwargs: Any) -> None:
+        graph._bindings[graph.signature] = ()
+        graph.ready = True
+
+    graph.captured_shapes.side_effect = lambda: [
+        [s.batch_size, s.beam_width, s.prefix_bucket] for s in graph._bindings
+    ]
+    graph.select.side_effect = select
+    graph.capture.side_effect = capture
+    monkeypatch.setattr(hooks, "decode_graph", select)
+
+    def step(width: int, bucket: int = 0) -> Any:
+        owner.dynamic = None if width == 16 else object()
+        owner.prepared = SimpleNamespace(batch_view=SimpleNamespace(input_width=width))
+        owner.metadata.prefix_length_bucket = bucket
+        return hooks.decode_logits(owner)
+
+    return worker, graph, pool, step
+
+
+@pytest.mark.parametrize("prefix", [True, False])  # type: ignore[misc]
+def test_deferred_decode_preserves_startup_slot_after_failed_retry(
+    deferred_decode: Any, prefix: bool
+) -> None:
+    from vllm_gr.v1.worker.cuda.beam_capture_stream import BeamDecodeStreamUnavailable
+
+    worker, graph, pool, step = deferred_decode
+    capture = graph.capture.side_effect
+    graph.capture.side_effect = (
+        BeamDecodeCaptureUnsupported("unsupported")
+        if prefix
+        else BeamDecodeStreamUnavailable("busy")
+    )
+    assert step(16, 512 if prefix else 0) == "eager"
+    graph.capture.side_effect = capture
+    results = [step(width) for width in range(8, 16)]
+    pool.can_retry.return_value = False
+    assert step(16) == step(16) == "eager"
+    assert not capture_multibatch_forward(worker)
+    pool.can_retry.return_value = True
+    assert step(16) == step(16) == "replayed"
+    assert results == ["replayed"] * 7 + ["eager"]
+    assert capture_multibatch_forward(worker)
+    assert len(graph._bindings) == 8
+
+
+def test_deferred_decode_width_cap_preserves_runtime_retry(deferred_decode: Any) -> None:
+    worker, graph, _, step = deferred_decode
+    assert step(16) == "replayed"
+    assert all(step(width) == "replayed" for width in range(9, 16))
+    runtime = get_v2_runtime(worker)
+    runtime.runtime_failures[1, 8] = CaptureRefusal("busy", True)
+    live = dict(graph._bindings)
+    assert step(8) == step(8) == "eager"
+    assert runtime.runtime_failures[1, 8].stream_unavailable
+    assert graph._bindings == live and graph.capture.call_count == 8
+    assert capture_multibatch_forward(worker)
+    assert step(16) == "replayed"
+
+
+@pytest.mark.parametrize("exhausted", [True, False])  # type: ignore[misc]
+def test_deferred_decode_does_not_disable_healthy_widths(
+    deferred_decode: Any, exhausted: bool
+) -> None:
+    worker, graph, pool, step = deferred_decode
+    pool.can_retry.side_effect = lambda sig: not exhausted or sig.beam_width != 16
+    assert [step(w) for w in (8, 12, 12)] == ["replayed"] * 3
+    assert graph.capture.call_count == 2
+    assert not get_v2_runtime(worker).capture_failed
+    assert _stage_graph_status(worker)["fallback_shapes"] == {"1x16": "capture_unsupported"}
+    assert step(16) == ("eager" if exhausted else "replayed")
+
+
+def test_deferred_decode_full_pool_skips_new_bucket_zero_widths(deferred_decode: Any) -> None:
+    worker, graph, pool, step = deferred_decode
+    assert step(16) == "replayed"
+    graph.capture.reset_mock()
+    pool.can_retry.return_value = False
+    for _ in range(2):
+        assert [step(width) for width in range(1, 16)] == ["eager"] * 15
+        assert step(16) == "replayed"
+    graph.capture.assert_not_called()
+    sync: Any = torch.accelerator.synchronize
+    sync.assert_not_called()
+    assert not get_v2_runtime(worker).runtime_failures
+
+    pool.can_retry.return_value = True
+    assert step(8) == "replayed"
+    graph.capture.assert_called_once()
+
+
+def test_deferred_decode_prefix_replay_preserves_bucket_zero_status(deferred_decode: Any) -> None:
+    worker, graph, pool, step = deferred_decode
+    assert step(16, 512) == "replayed"
+    pool.can_retry.return_value = False
+    assert step(16, 512) == "replayed"
+    assert step(16) == "eager"
+    assert _stage_graph_status(worker) == {
+        "captured": [[1, 16, 512]],
+        "fallback": {"1": "capture_unsupported"},
+        "fallback_shapes": {"1x16": "capture_unsupported"},
+    }
+    assert not capture_multibatch_forward(worker)
+    pool.can_retry.return_value = True
+    assert step(16) == "replayed"
+    assert graph.capture.call_count == 2
+    assert not _stage_graph_status(worker)["fallback_shapes"]
+    assert capture_multibatch_forward(worker)
+
+
 def test_stage_graph_status_reports_per_shape_and_batch_fallbacks() -> None:
     graph = SimpleNamespace(captured_shapes=lambda: [[1, 4, 0], [1, 16, 0]])
     worker = SimpleNamespace(_beam_decode_graph=graph)
     runtime = get_v2_runtime(worker)
 
     # Clean startup: both fallback maps are empty.
-    runtime.startup_failures = {}
+    runtime.startup_max_width = 16
     runtime.startup_shape_failures = {}
     assert _stage_graph_status(worker) == {
         "captured": [[1, 4, 0], [1, 16, 0]],
@@ -726,7 +932,7 @@ def test_stage_graph_status_reports_per_shape_and_batch_fallbacks() -> None:
     }
 
     # Sub-width-only refusal: batch map stays empty while fallback_shapes exposes it.
-    runtime.startup_shape_failures = {(2, 8): "sub-width refused"}
+    runtime.startup_shape_failures = {(2, 8): CaptureRefusal("sub-width refused")}
     assert _stage_graph_status(worker) == {
         "captured": [[1, 4, 0], [1, 16, 0]],
         "fallback": {},
@@ -734,10 +940,9 @@ def test_stage_graph_status_reports_per_shape_and_batch_fallbacks() -> None:
     }
 
     # Peak-width + sub-width refusals: both maps are populated deterministically.
-    runtime.startup_failures = {2: "peak refused"}
     runtime.startup_shape_failures = {
-        (2, 16): "peak refused",
-        (2, 8): "sub-width refused",
+        (2, 16): CaptureRefusal("peak refused"),
+        (2, 8): CaptureRefusal("sub-width refused"),
     }
     assert _stage_graph_status(worker) == {
         "captured": [[1, 4, 0], [1, 16, 0]],
@@ -784,6 +989,7 @@ def test_v2_runtime_capture_refusal_uses_active_decode_width(
         vllm_config=worker_config(cfg),
         device="cuda",
     )
+    monkeypatch.setattr(torch.cuda, "current_stream", Mock())
     graph = Mock(ready=False, _bindings={})
     graph.capture.side_effect = BeamDecodeCaptureUnsupported("refused")
     hooks = CudaStageHooksV2(worker)

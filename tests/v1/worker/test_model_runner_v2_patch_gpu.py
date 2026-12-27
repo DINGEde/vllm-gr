@@ -139,10 +139,10 @@ def test_repeated_capture_preserves_published_decode_failure(
     )
     reason = "Decode capture refused"
 
-    def refuse(runner: Any, batch: int, **kwargs: Any) -> str:
+    def refuse(runner: Any, batch: int, **kwargs: Any) -> stage_capture.CaptureRefusal:
         assert runner is worker
         runner._gr_gpu_stage_runner = SimpleNamespace(closed=True, hooks=CudaStageHooksV2(worker))
-        return reason
+        return stage_capture.CaptureRefusal(reason)
 
     capture = Mock(side_effect=refuse)
     monkeypatch.setattr(gr_startup, "_capture_enabled", Mock(return_value=True))

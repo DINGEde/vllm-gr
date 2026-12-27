@@ -548,6 +548,7 @@ def test_runtime_cleanup_is_opt_in_even_when_native_operation_fails(
     from threading import Lock
     from unittest.mock import Mock
 
+    from vllm_gr.v1.worker.cuda.stage_capture import CaptureRefusal
     from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import (
         V2RuntimeState,
         close_v2_runtime,
@@ -559,10 +560,10 @@ def test_runtime_cleanup_is_opt_in_even_when_native_operation_fails(
     runtime = {
         "_gr_v2_runtime": V2RuntimeState(
             inputs=object(),
-            startup_failures={2: "refused"},
-            runtime_failures={(1, 4): "refused"},
+            startup_max_width=4,
+            startup_shape_failures={(2, 4): CaptureRefusal("refused")},
+            runtime_failures={(1, 4): CaptureRefusal("refused")},
             capture_failed=True,
-            capture_error="refused",
         ),
         "_gr_gpu_stage_runner": SimpleNamespace(
             closed=True,

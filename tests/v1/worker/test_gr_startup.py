@@ -89,6 +89,7 @@ def capture_runtime(monkeypatch: pytest.MonkeyPatch) -> CaptureRuntime:
             workspace=SimpleNamespace(radix_scratch=None),
         ),
         capture_forward=Mock(return_value=graph),
+        _forward_hidden=Mock(),
     )
 
     def release(*args: Any, **kwargs: Any) -> None:
@@ -500,7 +501,7 @@ def test_repeated_startup_accepts_only_completed_capture(
 ) -> None:
     worker, owner, graph, _stream, _health = capture_runtime
     worker._gr_gpu_stage_runner = owner
-    get_v2_runtime(worker).startup_failures = {}
+    get_v2_runtime(worker).startup_max_width = 4
     worker._beam_decode_graph = graph
     graph.select = Mock(return_value=graph)
     owner.hooks = CudaStageHooksV2(worker)
@@ -521,7 +522,7 @@ def test_repeated_startup_rejects_different_hooks_without_recapture(
 ) -> None:
     worker, owner, graph, _stream, _health = capture_runtime
     worker._gr_gpu_stage_runner = owner
-    get_v2_runtime(worker).startup_failures = {}
+    get_v2_runtime(worker).startup_max_width = 4
     worker._beam_decode_graph = graph
     graph.select = Mock(return_value=graph)
     hooks = _OtherHooks(worker)
@@ -763,8 +764,8 @@ def test_startup_failures_keep_deployment_order(
     worker = capture_runtime[0]
     worker.vllm_config.scheduler_config.max_num_seqs = 4
 
-    def refuse(worker: SimpleNamespace, batch: int, **kwargs: Any) -> str:
-        return f"unsupported B={batch}"
+    def refuse(worker: SimpleNamespace, batch: int, **kwargs: Any) -> startup.CaptureRefusal:
+        return startup.CaptureRefusal(f"unsupported B={batch}")
 
     monkeypatch.setattr(startup, "_capture_batch", refuse)
     assert not capture_multibatch_forward(worker)
@@ -783,9 +784,9 @@ def test_startup_failure_is_local_to_batch(
     worker.vllm_config.scheduler_config.max_num_seqs = 4
     captured = []
 
-    def capture(worker: SimpleNamespace, b: int, **kwargs: Any) -> str | None:
+    def capture(worker: SimpleNamespace, b: int, **kwargs: Any) -> startup.CaptureRefusal | None:
         captured.append(b)
-        return "capture unsupported" if b == 2 else None
+        return startup.CaptureRefusal("capture unsupported") if b == 2 else None
 
     monkeypatch.setattr(startup, "_capture_batch", capture)
     assert capture_multibatch_forward(worker)
@@ -796,6 +797,47 @@ def test_startup_failure_is_local_to_batch(
     assert should_replay_decode_graph(worker, SimpleNamespace(ready=True), batch_size=4)
     with pytest.raises(RuntimeError, match="not ready"):
         should_replay_decode_graph(worker, SimpleNamespace(ready=False), batch_size=4)
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_stream_refusal_does_not_swallow_warmup_error(capture_runtime: CaptureRuntime) -> None:
+    from vllm_gr.v1.worker.cuda.beam_capture_stream import BeamDecodeStreamUnavailable
+
+    worker, owner, _, _, health = capture_runtime
+    worker.vllm_config.scheduler_config.max_num_seqs = 2
+    owner.capture_forward.side_effect = BeamDecodeStreamUnavailable("pool full")
+    owner._forward_hidden.side_effect = RuntimeError(
+        "operation not permitted when stream is capturing"
+    )
+    with pytest.raises(RuntimeError, match="operation not permitted"):
+        capture_multibatch_forward(worker)
+    owner._forward_hidden.assert_called_once_with(False)
+    assert health.call_count == owner.capture_forward.call_count == 1
+    assert owner.closed and get_v2_runtime(worker).startup_failures is None
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_rebuild_preserves_startup_reservations(
+    capture_runtime: CaptureRuntime,
+) -> None:
+    from vllm_gr.v1.worker.cuda.beam_capture_stream import BeamDecodeStreamUnavailable
+    from vllm_gr.v1.worker.cuda.gpu_dynamic_beam import discard_dynamic_graphs
+
+    worker, owner, _, _, health = capture_runtime
+    worker.vllm_config.scheduler_config.max_num_seqs = 2
+    owner.capture_forward.side_effect = [
+        BeamDecodeCaptureUnsupported("unsupported operation"),
+        BeamDecodeStreamUnavailable("pool full"),
+    ]
+    assert not capture_multibatch_forward(worker)
+    runtime = get_v2_runtime(worker)
+    assert runtime.capture_failed and health.call_count == 2
+    assert runtime.capture_error == "pool full"
+    assert runtime.deferred_widths == {4}
+    discard_dynamic_graphs(worker, SimpleNamespace(registry=SimpleNamespace(num_active_sessions=0)))
+    assert runtime.startup_failures == {1: "pool full", 2: "unsupported operation"}
+    assert runtime.deferred_widths == {4}
+    assert runtime.capture_failed and runtime.capture_error == "pool full"
 
 
 pytestmark = pytest.mark.cpu_test

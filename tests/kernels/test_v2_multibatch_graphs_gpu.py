@@ -44,6 +44,15 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(autouse=True)  # type: ignore[misc]
+def isolate_injected_capture_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each test injects independent faults. The original and reloaded workers
+    # within a test must still share the device's quarantine budget.
+    from vllm_gr.v1.worker.cuda import beam_capture_stream
+
+    monkeypatch.setattr(beam_capture_stream, "_pools", {})
+
+
 @torch.inference_mode()
 def test_runtime_recapture_refusal_preserves_live_request(monkeypatch):
     gc.collect()

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from vllm.platforms.cuda import CudaPlatform, CudaPlatformBase
 
-from .. import cuda_family, cuda_platform_plugin
+from .. import cuda_family, cuda_platform_plugin, get_vendor_platform
 from ..interface import GRPlatform
 
 if TYPE_CHECKING:
@@ -27,6 +27,16 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
     supports_unconstrained = cuda_family.SUPPORTS_UNCONSTRAINED
     supports_dynamic_width = cuda_family.SUPPORTS_DYNAMIC_WIDTH
     supports_short_suffix_attention = True
+
+    @classmethod
+    def reset_global_graph_pool(cls) -> None:
+        # Wrappers imported before the worker installed the GR platform may
+        # still capture through the vendor class. vLLM resets the current
+        # class at shutdown, which otherwise shadows the old pool on its base.
+        super().reset_global_graph_pool()
+        vendor = get_vendor_platform()
+        if isinstance(vendor, CudaPlatformBase) and not isinstance(vendor, GRPlatform):
+            vendor.reset_global_graph_pool()
 
     def get_gr_worker_cls(self) -> str:
         return cuda_family.WORKER_CLS

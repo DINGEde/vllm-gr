@@ -35,6 +35,10 @@ from vllm.logger import init_logger
 
 from vllm_gr.v1.beam.dispatch import GR_STAGE_OUTPUT_ATTR
 from vllm_gr.v1.beam.execution_batch import BeamBatchExecutionView
+from vllm_gr.v1.worker.cuda.beam_capture_stream import (
+    BeamDecodeStreamUnavailable,
+    capture_stream_pool,
+)
 from vllm_gr.v1.worker.cuda.beam_decode_graph import BeamDecodeCaptureUnsupported
 from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import (
     BeamRequestBinding,
@@ -44,6 +48,7 @@ from vllm_gr.v1.worker.cuda.gpu_beam_stage_runner import (
     should_replay_decode_graph,
 )
 from vllm_gr.v1.worker.cuda.gpu_stage_hooks import CudaStageHooks
+from vllm_gr.v1.worker.cuda.stage_capture import CaptureRefusal
 from vllm_gr.v1.worker.cuda.v2.gpu_model_runner_v2_resources import get_v2_runtime
 from vllm_gr.v1.worker.sliced_logits_patch import gr_vocab_slice
 
@@ -151,53 +156,61 @@ class CudaStageHooksV2(CudaStageHooks):
         cfg = _get_gr_config(worker)
         bucket = getattr(getattr(owner, "metadata", None), "prefix_length_bucket", 0)
         geometry = (batch_size, width, bucket) if bucket else (batch_size, width)
-        if geometry in runtime.runtime_failures:
-            owner.graph = None
+        startup = runtime.startup_refusal(batch_size, width, bucket)
+        refusal = runtime.runtime_failures.get(geometry, startup)
+        owner.graph = None
+        if (
+            worker.model_config.enforce_eager
+            or not cfg.beam_graph_enabled
+            or batch_size not in cfg.deployment.beam_batch_sizes
+            or (refusal is not None and not refusal.stream_unavailable)
+            or (runtime.capture_failed and not runtime.deferred_widths)
+        ):
             return owner._forward()
-        startup_failed = (
-            batch_size in (runtime.startup_failures or {})
-            and (cfg.beam_max_width is None or width == cfg.beam_max_width)
-        ) or (batch_size, width) in runtime.startup_shape_failures
-        enabled = (
-            not worker.model_config.enforce_eager
-            and cfg.beam_graph_enabled
-            and batch_size in cfg.deployment.beam_batch_sizes
-            and not runtime.capture_failed
-            and not startup_failed
-        )
-        owner.graph = self.decode_graph(batch_size, width) if enabled else None
-        if owner.graph is not None and bucket:
+
+        owner.graph = self.decode_graph(batch_size, width)
+        if bucket:
             owner.graph.select(batch_size, width, bucket)
-        startup_captured = _is_startup_captured_shape(
-            runtime, cfg, batch_size, width, startup_failed=startup_failed
+        # A published startup graph must never silently recapture on a miss.
+        planned = runtime.startup_max_width is not None and (
+            width == runtime.startup_max_width or width in (cfg.beam_graph_widths or ())
         )
-        # Dynamic ad-hoc widths, prefix buckets, and explicitly discarded shapes
-        # capture lazily against V2's worker-owned shared input buffers. Shapes
-        # recorded as successfully captured at startup must not silently
-        # recapture when their bucket-0 entry disappears.
         allow_lazy_capture = (
             bool(bucket)
+            or refusal is not None
             or runtime.graphs_discarded
-            or (owner.dynamic is not None and not startup_captured)
+            or (owner.dynamic is not None and not planned)
         )
-        if owner.graph is not None and not owner.graph.ready and allow_lazy_capture:
+        if not owner.graph.ready and allow_lazy_capture:
             bindings = getattr(owner.graph, "_bindings", None)
             captured_widths = (
                 {sig.beam_width for sig in bindings} if isinstance(bindings, dict) else set()
             )
+            # Reserve slots for deferred startup widths. A runtime refusal
+            # has no graph to retain and must not block a different width.
+            captured_widths.update(runtime.deferred_widths)
             if width not in captured_widths and len(captured_widths) >= MAX_NPU_BEAM_GRAPH_WIDTHS:
+                owner.graph = None
+                return owner._forward()
+            # Skip a known refusal without a device fence. If capacity changes
+            # after this check, the actual acquisition failure still needs one.
+            pool = capture_stream_pool(torch.cuda.current_stream(worker.device).device)
+            if pool is not None and not pool.can_retry(owner.graph.signature):
+                # Only a discarded startup graph needs a new record so startup
+                # revalidation can distinguish deferral from a lost graph.
+                if planned and not bucket and refusal is None:
+                    runtime.runtime_failures[geometry] = CaptureRefusal(
+                        "Decode capture stream unavailable", stream_unavailable=True
+                    )
                 owner.graph = None
                 return owner._forward()
             try:
                 owner.graph.capture(owner._forward_hidden, persistent_install=False)
             except BeamDecodeCaptureUnsupported as error:
-                # Capture has restored the model wrapper. Drain its side stream
-                # before reusing live request buffers; unhealthy devices must fail.
-                if torch.cuda.is_current_stream_capturing():
-                    raise RuntimeError("Decode capture did not leave capture mode") from error
-                torch.accelerator.synchronize(worker.device)
-                owner.graph.discard_selected()
-                runtime.runtime_failures[geometry] = str(error)
+                error.prepare_fallback(worker.device, owner.graph.discard_selected)
+                unavailable = isinstance(error, BeamDecodeStreamUnavailable)
+                if startup is None or not unavailable:
+                    runtime.runtime_failures[geometry] = CaptureRefusal(str(error), unavailable)
                 owner.graph = None
                 logger.warning(
                     "GR runtime Decode capture unsupported; using eager for B=%d W=%d: %s",
@@ -206,8 +219,12 @@ class CudaStageHooksV2(CudaStageHooks):
                     error,
                 )
                 return owner._forward()
+            runtime.capture_failed = False
+            runtime.runtime_failures.pop(geometry, None)
+            if not bucket:
+                runtime.startup_shape_failures.pop((batch_size, width), None)
         if should_replay_decode_graph_v2(
-            worker, owner.graph, batch_size=batch_size, beam_width=width
+            worker, owner.graph, batch_size=batch_size, beam_width=width, prefix_bucket=bucket
         ):
             return _hidden_logits(owner, owner.graph.replay())
         return owner._forward()
@@ -352,29 +369,13 @@ class CudaStageHooksV2(CudaStageHooks):
         )
 
 
-def _is_startup_captured_shape(
-    runtime: Any,
-    cfg: Any,
-    batch_size: int,
-    width: int,
-    *,
-    startup_failed: bool,
-) -> bool:
-    """Return whether ``(batch_size, width)`` was successfully captured at startup."""
-    if startup_failed or runtime.startup_failures is None:
-        return False
-    captured = getattr(runtime, "startup_captured_shapes", None)
-    if captured is not None:
-        return (batch_size, width) in captured
-    max_width = cfg.beam_max_width
-    if max_width is None:
-        return False
-    startup_widths = {max_width, *(cfg.beam_graph_widths or ())}
-    return batch_size in cfg.deployment.beam_batch_sizes and width in startup_widths
-
-
 def should_replay_decode_graph_v2(
-    worker: Any, graph: Any, *, batch_size: int, beam_width: int | None = None
+    worker: Any,
+    graph: Any,
+    *,
+    batch_size: int,
+    beam_width: int | None = None,
+    prefix_bucket: int = 0,
 ) -> bool:
     """Unselected/refused shapes fall back; missing selected graphs remain fatal."""
     from vllm_gr.v1.worker.gr_context import (
@@ -388,11 +389,12 @@ def should_replay_decode_graph_v2(
             raise RuntimeError("Unconfigured Decode shape has a published graph")
         return False
     runtime = get_v2_runtime(worker)
-    startup_failed = (
-        batch_size in (runtime.startup_failures or {})
-        and (beam_width is None or cfg.beam_max_width is None or beam_width == cfg.beam_max_width)
-    ) or (beam_width is not None and (batch_size, beam_width) in runtime.startup_shape_failures)
-    if requested and startup_failed:
+    width = beam_width if beam_width is not None else runtime.startup_max_width
+    if (
+        requested
+        and width is not None
+        and runtime.startup_refusal(batch_size, width, prefix_bucket)
+    ):
         if graph is not None:
             raise RuntimeError("Decode capture failed but a graph is still published")
         return False
