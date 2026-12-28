@@ -39,6 +39,45 @@ def test_probe_never_replaces_gate_verdict(tmp_path: Path, status: int) -> None:
     assert run.call_count == (2 if status in (0, 1) else 1)
     if run.call_count == 2:
         assert run.call_args.args[0][-1] == "--trace"
+    timing = json.loads((tmp_path / "diagnostics/timing.json").read_text())
+    assert timing["pytest_exit_code"] == status
+    assert timing["trace_status"] == ("timeout" if status in (0, 1) else "skipped")
+
+
+def test_script_time_separates_gate_calibration_and_idle(tmp_path: Path) -> None:
+    (tmp_path / "setup.json").write_text("{}")
+    tick = 0.0
+
+    def command(args: list[str], **kwargs: Any) -> SimpleNamespace:
+        nonlocal tick
+        if args == ["pytest"]:
+            tick = 2
+            driver.mark_phase("engine", run="gate")
+            tick = 7
+            driver.mark_phase("measured", batch=4)
+            tick = 10
+            driver.mark_phase("engine", run="calibration-2")
+            tick = 14
+        else:
+            tick = 15
+            driver.mark_phase("idle", batch=4, label="B-1")
+            tick = 75
+            driver.mark_phase("warmup", batch=4, label="B-1")
+            tick = 78
+        return SimpleNamespace(returncode=0)
+
+    with (
+        patch.object(probe, "monitor", return_value=nullcontext()),
+        patch.object(time, "monotonic", side_effect=lambda: tick),
+        patch.object(subprocess, "run", side_effect=command),
+    ):
+        assert probe.run_gate(["pytest"], tmp_path) == 0
+    result = json.loads((tmp_path / "diagnostics/timing.json").read_text())
+    assert result["total_s"] == 78
+    assert result["by_run_s"] == {"pytest": 2, "gate": 8, "calibration-2": 4, "diagnostic": 64}
+    assert result["by_phase_s"]["diagnostic"]["idle"] == 60
+    assert result["by_phase_s"]["formal"]["measured"] == 3
+    assert sum(s["seconds"] for s in result["segments"]) == result["total_s"]
 
 
 def test_gpu_sampler_stops_on_gate_error(tmp_path: Path) -> None:

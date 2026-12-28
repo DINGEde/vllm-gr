@@ -14,6 +14,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
 from contextlib import contextmanager
@@ -89,8 +90,69 @@ def monitor(output: Path, *, fast: bool = False) -> Iterator[None]:
                 print(f"L4 GPU monitor exited early: {sampler.returncode}")
 
 
+def save_timing(path: Path, output: Path, status: int, trace_status: str) -> None:
+    """Split the wrapper's elapsed time into non-overlapping wall intervals."""
+    end = time.monotonic()
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    if not events:
+        raise ValueError("No wall-clock checkpoints")
+    segments = []
+    by_run: dict[str, float] = {}
+    by_phase: dict[str, dict[str, float]] = {"formal": {}, "diagnostic": {}}
+    run = label = ""
+    for event, following in zip(events, [*events[1:], {"at": end}], strict=True):
+        if event["run"]:
+            run, label = event["run"], ""
+        if event["label"] or event["phase"] == "warmup":
+            label = event["label"]
+        seconds = following["at"] - event["at"]
+        phase = event["phase"]
+        by_run[run] = by_run.get(run, 0.0) + seconds
+        phases = by_phase["diagnostic" if run == "diagnostic" else "formal"]
+        phases[phase] = phases.get(phase, 0.0) + seconds
+        segments.append(
+            dict(
+                run=run,
+                phase=phase,
+                label=label if event["batch"] else "",
+                batch=event["batch"],
+                seconds=seconds,
+            )
+        )
+    total = sum(by_run.values())
+    summary = dict(
+        total_s=total,
+        by_run_s=by_run,
+        by_phase_s=by_phase,
+        pytest_exit_code=status,
+        trace_status=trace_status,
+    )
+    print(f"L4_TIMING total={total:.2f}s by_run_s={json.dumps(by_run)}", flush=True)
+    for scope, parts in by_phase.items():
+        duration = sum(parts.values())
+        if duration:
+            print(f"L4_TIMING {scope}={duration:.2f}s ({duration / total:.1%} of total)")
+            for name, value in sorted(parts.items(), key=lambda item: -item[1]):
+                print(f"L4_TIMING {scope} {name}={value:.2f}s ({value / duration:.1%})", flush=True)
+    driver.write_json(output / "timing.json", dict(**summary, segments=segments))
+
+
 def run_gate(command: list[str], root: Path) -> int:
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "timeline.jsonl"
+        with patch.dict(os.environ, V1_PERF_TIMELINE=str(path)):
+            status, trace_status = run_timed(command, root)
+        try:
+            save_timing(path, root / "diagnostics", status, trace_status)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"L4 timing unavailable: {exc}", flush=True)
+    return status if status >= 0 else 128 - status
+
+
+def run_timed(command: list[str], root: Path) -> tuple[int, str]:
     started = time.monotonic()
+    driver.mark_phase("pytest_setup", run="pytest")
+    trace_status = "skipped"
     with monitor(root / "diagnostics"):
         status = subprocess.run(command).returncode
     # A latency failure still leaves a usable workload. Reserve cleanup time
@@ -100,6 +162,7 @@ def run_gate(command: list[str], root: Path) -> int:
         and (root / "setup.json").is_file()
         and time.monotonic() - started < 150 * 60
     ):
+        driver.mark_phase("trace_launch", run="diagnostic")
         with monitor(root / "diagnostics", fast=True):
             try:
                 subprocess.run(
@@ -107,11 +170,13 @@ def run_gate(command: list[str], root: Path) -> int:
                     timeout=25 * 60,
                     check=True,
                 )
+                trace_status = "complete"
             except (OSError, subprocess.SubprocessError) as exc:
+                trace_status = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "failed"
                 print(f"L4 stage trace incomplete: {exc}")
     else:
         print("L4 stage trace skipped (gate interrupted, missing setup or time budget)")
-    return status if status >= 0 else 128 - status
+    return status, trace_status
 
 
 class GpuReadings:
@@ -366,7 +431,9 @@ def trace(root: Path) -> None:
         if iteration == 0:
             if idle:
                 print(f"L4_IDLE {label} B={count} seconds={idle}", flush=True)
+                driver.mark_phase("idle", batch=count, label=label)
                 time.sleep(idle)
+            driver.mark_phase("warmup", batch=count, label=label)
             now = time.time_ns()
             initial = gpu.window(now - 1_000_000_000, now)
             report["rounds"].append(

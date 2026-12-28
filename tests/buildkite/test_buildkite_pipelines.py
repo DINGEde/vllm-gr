@@ -28,7 +28,7 @@ def test_buildkite_ready_runs_migrated_benchmarks() -> None:
     output = beam["env"]["V1_PERF_OUTPUT_DIR"]
     assert f"{output}/result_*.json" in beam["artifact_paths"]
     assert f"{output}/beam_v1_performance.json" in beam["artifact_paths"]
-    for artifact in ("gpu.csv", "gpu-fast.csv", "requests.csv", "stages.json"):
+    for artifact in ("gpu.csv", "gpu-fast.csv", "requests.csv", "stages.json", "timing.json"):
         assert f"{output}/diagnostics/{artifact}" in beam["artifact_paths"]
     assert "test_beam_search_recall_gpu.py" in jobs["decode-benchmark"]["command"]
     assert "[compare]" not in jobs["beam-v1-performance"]["command"]

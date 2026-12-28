@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from benchmarks.beam_search.compare_latency_ab import COUNTS
+from benchmarks.beam_search.measure_latency import mark_phase
 from tests.e2e.beam_performance_gate import (
     FIXED_WORKLOAD,
     compare_performance_baseline,
@@ -163,8 +164,11 @@ def test_beam_v1_performance(tmp_path: Path) -> None:
         "beam_graph_enabled": True,
         "graph_replay_verified": False,
     }
+    mark_phase("prepare_triples")
     triples = prepare_triples(tmp_path)
+    mark_phase("prepare_launch", run="gate")
     measurement = _run_measurement(output_dir, triples, runtime)
+    mark_phase("baseline_comparison")
     result = make_baseline(measurement)
     result["comparison"] = {"complete": False, "failures": ["Comparison has not completed"]}
     write_json(result_file, result)
@@ -191,10 +195,12 @@ def test_beam_v1_performance(tmp_path: Path) -> None:
     calibration_failure: str | None = None
     try:
         for number in range(2, CANDIDATE_RUNS + 1):
+            mark_phase("prepare_launch", run=f"calibration-{number}")
             run = _run_measurement(tmp_path / f"run-{number}", triples, runtime)
             if run["commit"] != measurement["commit"]:
                 raise ValueError("Candidate measurements must come from the same commit")
             runs.append(run)
+        mark_phase("candidate_output", run="pytest")
         _write_baseline_candidate(candidate_file, runs)
         print(f"Performance baseline candidate: {candidate_file}", flush=True)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:

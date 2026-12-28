@@ -82,6 +82,18 @@ Online summaries only include rows available at call completion. Missing
 or ambiguous single-device coverage yields `gpu_n=0` and blank metrics.
 Check the raw file for delayed writes. Never fill gaps from adjacent calls.
 
+For elapsed time, see `L4_TIMING` in the job log and
+`diagnostics/timing.json`. The wrapper uses a shared monotonic clock across
+the sequential subprocesses. The formal total includes pytest setup, input
+preparation, the gate run, three calibration runs and reporting. The separate
+diagnostic total includes all planned waits (780 seconds on a full run).
+Each scope lists its phases in seconds, with percentages of that scope in
+the log. `by_run_s` and `by_phase_s` group the same non-overlapping segments.
+Do not add the two breakdowns. Warmup and measurement wall times include
+validation and logging between calls. Use the original latency samples for
+regression checks. The wrapper excludes CI queueing, container provisioning
+and artifact upload. Partial traces retain elapsed times up to exit or timeout.
+
 Check `diagnostics/stages.json` for `complete: true` and twenty samples per
 round. Each sample records its Unix start time in nanoseconds. Host time
 includes search, ID and score materialization, text decoding and final sync.

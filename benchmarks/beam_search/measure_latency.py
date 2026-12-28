@@ -52,6 +52,18 @@ _metrics_spec.loader.exec_module(_metrics)
 linear_percentile_sorted = _metrics.linear_percentile_sorted
 
 
+def mark_phase(phase: str, *, run: str = "", batch: int | None = None, label: str = "") -> None:
+    """Optional wall-clock checkpoints outside the individual latency samples."""
+    if not (path := os.environ.get("V1_PERF_TIMELINE")):
+        return
+    event = dict(at=time.monotonic(), phase=phase, run=run, batch=batch, label=label)
+    try:
+        with Path(path).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event) + "\n")
+    except OSError as exc:
+        print(f"Unable to record benchmark phase: {exc}", flush=True)
+
+
 def distribution(values: list[float]) -> dict[str, float]:
     if not values or any(not math.isfinite(value) or value <= 0 for value in values):
         raise ValueError("latency samples must be positive finite values")
@@ -77,6 +89,7 @@ def write_json(path: Path, value: dict[str, Any]) -> None:
 
 
 def prepare(args: argparse.Namespace) -> None:
+    mark_phase("constraint_setup")
     import yaml
     from vllm.platforms import current_platform
 
@@ -251,6 +264,7 @@ def _measure_offline_batch(
 
 
 def run_offline(args: argparse.Namespace, prompt: str, result: dict[str, Any]) -> None:
+    mark_phase("offline_setup")
     import vllm
     from vllm.platforms import current_platform
 
@@ -292,7 +306,9 @@ def run_offline(args: argparse.Namespace, prompt: str, result: dict[str, Any]) -
         begin_token="<|sid_begin|>",
         end_token="<|sid_end|>",
     )
+    mark_phase("engine")
     with GRLLM(**engine_args) as llm:
+        mark_phase("prompt_setup")
         compilation = llm.llm_engine.vllm_config.compilation_config
         result["vllm_version"] = vllm.__version__
         result["ir_enable_torch_wrap"] = getattr(compilation, "ir_enable_torch_wrap", None)
@@ -318,12 +334,16 @@ def run_offline(args: argparse.Namespace, prompt: str, result: dict[str, Any]) -
         for count in args.batch_sizes:
             prompts = [{"prompt_token_ids": tokens} for tokens in prompt_token_ids[:count]]
             group_samples = []
+            mark_phase("warmup", batch=count)
             for iteration in range(args.warmup_runs + args.measured_runs):
+                if iteration == args.warmup_runs:
+                    mark_phase("measured", batch=count)
                 elapsed = _measure_offline_batch(
                     llm, prompts, params, tokenizer, prompt_token_ids, count, args.beam_width
                 )
                 if iteration >= args.warmup_runs:
                     group_samples.append(elapsed)
+            mark_phase("case_output", batch=count)
             case = case_result(
                 "offline",
                 count,
@@ -335,6 +355,8 @@ def run_offline(args: argparse.Namespace, prompt: str, result: dict[str, Any]) -
             result["cases"].append(case)
             write_json(args.output_dir / "offline.json", result)
             print(json.dumps(case, sort_keys=True), flush=True)
+        mark_phase("engine_teardown")
+    mark_phase("offline_output")
 
 
 async def run_online(args: argparse.Namespace, result: dict[str, Any]) -> None:
@@ -458,6 +480,7 @@ def main() -> None:
     args = parse_args()
     if args.mode == "prepare":
         prepare(args)
+        mark_phase("offline_launch")
         return
     if not (args.output_dir / "setup.json").is_file():
         raise FileNotFoundError("Benchmark setup missing; run prepare first")
