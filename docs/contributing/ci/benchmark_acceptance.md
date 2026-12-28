@@ -44,12 +44,43 @@ and chunked prefill are disabled. CUDA runs with Beam graphs and native
 ModelRunner V2. The measurement includes caller-side output materialization.
 Graph capture configuration alone cannot establish observed replay.
 
-The L4 diagnostic job samples GPU clocks, power, temperature, utilization and
-memory once per second in `diagnostics/gpu.csv` (UTC). Join this with the
-command container's `cpu.csv` by time. After pytest, a separate process uses
+The L4 job samples GPU telemetry once per second during pytest in
+`diagnostics/gpu.csv` (UTC). Join this with the command container's
+`cpu.csv` by time. After pytest, a separate process uses
 the first run's setup and checks that it regenerated the same prompt IDs.
 It runs B=1/2/4, five consecutive B=4 rounds on the same engine, then idles
-for 60 seconds and runs B=4/2/1. Each round excludes ten warmups.
+for 60 seconds and runs B=4/2/1. On the same engine it then compares:
+
+| Arm | Batch order | Extra idle between batch sizes |
+| --- | --- | --- |
+| A | 1, 2, 4 | None |
+| B | 4, 2, 1 | None |
+| C | 1, 2, 4 | 30 s |
+| D | 4, 2, 1 | 30 s |
+
+The two passes use ADCB then BCDA. Before **each** arm, idle 60 seconds.
+Check `pre_warmup_c` for comparable starting temperatures; equal waits need
+not produce equal temperatures. All waits precede warmup. Each of the 35
+rounds excludes ten warmups and measures 20 calls (700 measured calls).
+The diagnostic timeout is 25 minutes. Neither the order nor the 3% limit
+of the formal gate changes.
+
+During diagnostics, `nvidia-smi` requests a 20 ms interval in
+`diagnostics/gpu-fast.csv`, including during cooldown. Polling adds overhead.
+Sensor updates can be slower, so check actual UTC timestamps. Keep
+`power.draw` separate from optional `power.draw.instant` (`instant_w`).
+Each flushed `L4_CALL` log line reports one completed batch, its temperature
+range in time order (first to last), and mean SM clock and power readings.
+
+`diagnostics/requests.csv` includes warmups and measurements. A request ID
+combines a one-based call ID and a zero-based prompt index. Requests in the
+same call share latency and device readings; group by `call_id` before
+computing statistics. Use `gpu_first_line` through `gpu_last_line` (inclusive,
+header is line 1) to inspect raw samples in `[start_unix_ns, end_unix_ns)`.
+Warmup starts are anchored just before the uninstrumented driver call.
+Online summaries only include rows available at call completion. Missing
+or ambiguous single-device coverage yields `gpu_n=0` and blank metrics.
+Check the raw file for delayed writes. Never fill gaps from adjacent calls.
 
 Check `diagnostics/stages.json` for `complete: true` and twenty samples per
 round. Each sample records its Unix start time in nanoseconds. Host time

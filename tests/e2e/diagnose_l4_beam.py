@@ -5,13 +5,17 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import datetime
 import json
 import math
 import os
+import shutil
 import statistics
 import subprocess
 import sys
 import time
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -19,18 +23,27 @@ from unittest.mock import patch
 
 from benchmarks.beam_search import measure_latency as driver
 
-# All cases share one engine. Only the reverse sweep starts after an idle period.
-PLAN = (
-    [("forward", b) for b in (1, 2, 4)]
-    + [(f"continuous-{i}", 4) for i in range(1, 6)]
-    + [("after-idle", b) for b in (4, 2, 1)]
-)
 IDLE_SECONDS = 60
+POLL_MS = 20
+# (label, batch, seconds to rest before the first warmup). Keep the original
+# sequence intact, then mirror the arm order to balance early/late positions.
+PLAN = (
+    [("forward", b, 0) for b in (1, 2, 4)]
+    + [(f"continuous-{i}", 4, 0) for i in range(1, 6)]
+    + [("after-idle", b, IDLE_SECONDS if b == 4 else 0) for b in (4, 2, 1)]
+)
+for repeat, order in enumerate(("ADCB", "BCDA"), 1):
+    for arm in order:
+        batches = (1, 2, 4) if arm in "AC" else (4, 2, 1)
+        gap = 30 if arm in "CD" else 0
+        PLAN.extend(
+            (f"{arm}-{repeat}", b, IDLE_SECONDS if i == 0 else gap) for i, b in enumerate(batches)
+        )
 
 
 @contextmanager
-def monitor(output: Path) -> Iterator[None]:
-    """One long-lived sampler covers both pytest and the separate diagnostic."""
+def monitor(output: Path, *, fast: bool = False) -> Iterator[None]:
+    """Keep the high-rate poller out of the timed gate."""
     sampler = None
     try:
         output.mkdir(parents=True, exist_ok=True)
@@ -45,10 +58,18 @@ def monitor(output: Path) -> Iterator[None]:
             if reason in help_text:
                 fields += "," + reason
                 break
-        with (output / "gpu.csv").open("w") as stream:
+        prefix: list[str] = []
+        interval = ["-l", "1"]
+        if fast:
+            if "power.draw.instant" in help_text:
+                fields += ",power.draw.instant"
+            if shutil.which("stdbuf"):
+                prefix = ["stdbuf", "-oL"]
+            interval = ["-lms", str(POLL_MS)]
+        with (output / ("gpu-fast.csv" if fast else "gpu.csv")).open("w") as stream:
             sampler = subprocess.Popen(
-                ["nvidia-smi", "--query-gpu=" + fields, "--format=csv,nounits", "-l", "1"],
-                env={**os.environ, "TZ": "UTC"},
+                [*prefix, "nvidia-smi", "--query-gpu=" + fields, "--format=csv,nounits", *interval],
+                env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
                 stdout=stream,
             )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -72,24 +93,98 @@ def run_gate(command: list[str], root: Path) -> int:
     started = time.monotonic()
     with monitor(root / "diagnostics"):
         status = subprocess.run(command).returncode
-        # A latency failure still leaves a usable workload. Reserve cleanup time
-        # under the job's 180-minute timeout and never replace the gate verdict.
-        if (
-            status in (0, 1)
-            and (root / "setup.json").is_file()
-            and time.monotonic() - started < 150 * 60
-        ):
+    # A latency failure still leaves a usable workload. Reserve cleanup time
+    # under the job's 180-minute timeout and never replace the gate verdict.
+    if (
+        status in (0, 1)
+        and (root / "setup.json").is_file()
+        and time.monotonic() - started < 150 * 60
+    ):
+        with monitor(root / "diagnostics", fast=True):
             try:
                 subprocess.run(
                     [sys.executable, "-u", "-m", "tests.e2e.diagnose_l4_beam", "--trace"],
-                    timeout=15 * 60,
+                    timeout=25 * 60,
                     check=True,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 print(f"L4 stage trace incomplete: {exc}")
-        else:
-            print("L4 stage trace skipped (gate interrupted, missing setup or time budget)")
+    else:
+        print("L4 stage trace skipped (gate interrupted, missing setup or time budget)")
     return status if status >= 0 else 128 - status
+
+
+class GpuReadings:
+    """Tail the single-L4 sampler outside timed calls, in UTC and call order."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.offset = 0
+        self.line = 0
+        self.fields: list[str] = []
+        self.devices: set[str] = set()
+        self.pending: deque[tuple[int, dict[str, str]]] = deque()
+
+    def window(self, start: int, end: int) -> dict[str, Any]:
+        """Consume [start, end) once. Never substitute an adjacent sample."""
+        try:
+            with self.path.open("rb") as stream:
+                stream.seek(self.offset)
+                chunk = stream.read()
+        except OSError:
+            return {"gpu_n": 0}
+        # Leave any partially written line for the next read.
+        complete = chunk[: chunk.rfind(b"\n") + 1]
+        self.offset += len(complete)
+        for row in csv.reader(
+            complete.decode(errors="replace").splitlines(), skipinitialspace=True
+        ):
+            self.line += 1
+            if row and row[0] == "timestamp":
+                self.fields = [key.split(" [")[0] for key in row]
+                continue
+            if not row or len(row) != len(self.fields):
+                continue
+            try:
+                stamp = datetime.datetime.fromisoformat(row[0].replace("/", "-"))
+                stamp = stamp.replace(tzinfo=datetime.timezone.utc)
+                ns = int(stamp.timestamp()) * 10**9 + stamp.microsecond * 1000
+            except ValueError:
+                continue
+            point = dict(zip(self.fields, row, strict=True))
+            if not point.get("uuid"):
+                continue
+            self.devices.add(point["uuid"])
+            if ns >= start:
+                point["line"] = str(self.line)
+                self.pending.append((ns, point))
+        points = []
+        while self.pending and self.pending[0][0] < end:
+            ns, point = self.pending.popleft()
+            if ns >= start:
+                points.append(point)
+        if not points or len(self.devices) != 1:
+            return {"gpu_n": 0}
+        result: dict[str, Any] = {
+            "gpu_n": len(points),
+            "uuid": points[0]["uuid"],
+            "gpu_first_line": int(points[0]["line"]),
+            "gpu_last_line": int(points[-1]["line"]),
+        }
+        for key, name in (
+            ("temperature.gpu", "temperature_c"),
+            ("clocks.current.sm", "sm_mhz"),
+            ("power.draw", "power_w"),
+            ("power.draw.instant", "instant_w"),
+        ):
+            try:
+                values = [float(p[key]) for p in points]
+            except (KeyError, ValueError):
+                continue
+            result[name] = round(statistics.fmean(values), 2)
+            if name == "temperature_c":
+                result.update(first_c=values[0], last_c=values[-1])
+        return result
 
 
 def counters() -> dict[str, float]:
@@ -216,12 +311,13 @@ def trace(root: Path) -> None:
             **setup,
             "output_dir": output,
             "input_len": setup["input_tokens_including_sid_begin"],
-            "batch_sizes": [b for _, b in PLAN],
+            "batch_sizes": [b for _, b, _ in PLAN],
         }
     )
     path = output / "stages.json"
     report: dict[str, Any] = {
         "complete": False,
+        "gpu_poll_ms": POLL_MS,
         "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "idle_seconds": IDLE_SECONDS,
         "settings": {
@@ -244,6 +340,7 @@ def trace(root: Path) -> None:
     driver.write_json(path, report)
     canonical = driver._measure_offline_batch
     index = 0
+    gpu = GpuReadings(output / "gpu-fast.csv")
 
     def measure(
         llm: Any,
@@ -257,7 +354,7 @@ def trace(root: Path) -> None:
         nonlocal index
         number, iteration = divmod(index, args.warmup_runs + args.measured_runs)
         index += 1
-        label, expected = PLAN[number]
+        label, expected, idle = PLAN[number]
         if count != expected:
             raise RuntimeError("Unexpected diagnostic batch order")
         if index == 1:
@@ -267,17 +364,59 @@ def trace(root: Path) -> None:
             ).read_bytes():
                 raise RuntimeError("Diagnostic prompt IDs differ from the gate")
         if iteration == 0:
-            if label == "after-idle" and count == 4:
-                time.sleep(IDLE_SECONDS)
-            report["rounds"].append({"label": label, "batch": count, "samples": []})
-        if iteration < args.warmup_runs:
-            return float(canonical(llm, prompts, params, tokenizer, ids, count, width))
+            if idle:
+                print(f"L4_IDLE {label} B={count} seconds={idle}", flush=True)
+                time.sleep(idle)
+            now = time.time_ns()
+            initial = gpu.window(now - 1_000_000_000, now)
+            report["rounds"].append(
+                {
+                    "label": label,
+                    "batch": count,
+                    "idle_seconds": idle,
+                    "pre_warmup_c": initial.get("last_c"),
+                    "samples": [],
+                }
+            )
         current = report["rounds"][-1]
         samples = current["samples"]
-        if not samples:
-            current["before"] = snapshot(llm)
-        sample = trace_batch(llm, ids[:count], params, tokenizer, width)
-        samples.append(sample)
+        warmup = iteration < args.warmup_runs
+        sample: dict[str, Any]
+        if warmup:
+            start = time.time_ns()
+            elapsed = canonical(llm, prompts, params, tokenizer, ids, count, width)
+            sample = {"start_unix_ns": start, "total_ms": elapsed}
+        else:
+            if not samples:
+                current["before"] = snapshot(llm)
+            sample = trace_batch(llm, ids[:count], params, tokenizer, width)
+            samples.append(sample)
+        start = sample["start_unix_ns"]
+        end = start + round(sample["total_ms"] * 1e6)
+        readings = gpu.window(start, end)
+        sample.update(call_id=index, end_unix_ns=end, gpu=readings)
+        phase = "warmup" if warmup else "measured"
+        for slot in range(count):
+            writer.writerow(
+                {
+                    "request_id": f"{index}-{slot}",
+                    "prompt_index": slot,
+                    "label": label,
+                    "batch": count,
+                    "phase": phase,
+                    "pre_warmup_c": current["pre_warmup_c"],
+                    **sample,
+                    **readings,
+                }
+            )
+        stream.flush()
+        print(
+            f"L4_CALL {label} B={count} {phase} id={index} ms={sample['total_ms']:.2f} "
+            f"gpu_n={readings['gpu_n']} C={readings.get('first_c')}->{readings.get('last_c')} "
+            f"MHz={readings.get('sm_mhz')} W={readings.get('power_w')} "
+            f"instant_W={readings.get('instant_w')}",
+            flush=True,
+        )
         if len(samples) == args.measured_runs:
             current["after"] = snapshot(llm)
             current["means"] = {
@@ -291,7 +430,17 @@ def trace(root: Path) -> None:
 
     # Reuse the gate's exact engine settings, padding, warmups and pinned inputs.
     result: dict[str, Any] = {"cases": []}
-    with patch.object(driver, "_measure_offline_batch", measure):
+    fields = (
+        "label batch phase call_id request_id prompt_index start_unix_ns end_unix_ns "
+        "total_ms prefill_ms decode_ms uuid gpu_n gpu_first_line gpu_last_line pre_warmup_c first_c last_c "
+        "temperature_c sm_mhz power_w instant_w"
+    ).split()
+    with (
+        (output / "requests.csv").open("w", newline="") as stream,
+        patch.object(driver, "_measure_offline_batch", measure),
+    ):
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
         driver.run_offline(args, Path(setup["prompt"]).read_text(encoding="utf-8").strip(), result)
     if len(result["cases"]) != len(PLAN) or index != len(PLAN) * (
         args.warmup_runs + args.measured_runs

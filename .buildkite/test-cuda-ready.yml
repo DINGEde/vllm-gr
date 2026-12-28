@@ -17,6 +17,8 @@ steps:
       - "v1_performance_results/result_*.json"
       - "v1_performance_results/beam_v1_performance.json"
       - "v1_performance_results/diagnostics/gpu.csv"
+      - "v1_performance_results/diagnostics/gpu-fast.csv"
+      - "v1_performance_results/diagnostics/requests.csv"
       - "v1_performance_results/diagnostics/stages.json"
 
   - label: "Decode benchmark"
