@@ -60,10 +60,36 @@ for 60 seconds and runs B=4/2/1. On the same engine it then compares:
 
 The two passes use ADCB then BCDA. Before **each** arm, idle 60 seconds.
 Check `pre_warmup_c` for comparable starting temperatures; equal waits need
-not produce equal temperatures. All waits precede warmup. Each of the 35
-rounds excludes ten warmups and measures 20 calls (700 measured calls).
-The diagnostic timeout is 25 minutes. Neither the order nor the 3% limit
-of the formal gate changes.
+not produce equal temperatures. After these 35 rounds the same warm engine
+runs a separate temperature experiment. The formal gate still runs 1/2/4
+with the original 3% limit.
+
+| Temperature arm | Before **each** batch size, including the first |
+| --- | --- |
+| cool-A | No active wait |
+| cool-B | Wait for at most 57 degrees C |
+| cool-C | Wait for at most 55 degrees C |
+
+Run ABC, BCA and CAB, always in batch order 4/2/1. Each size starts with
+ten warmups followed immediately by 20 measured calls. B and C check the
+peak temperature in each second of the fast GPU stream. Require three
+consecutive seconds at or below target. A missing or hot interval resets
+the streak. After 60 seconds, warn and proceed. Inspect `cooling_status`
+in `diagnostics/stages.json` for `timeout` or `unavailable` before treating
+a trial as temperature controlled. Each round records `start_c` before
+cooling, `pre_warmup_c`, `pre_measure_c` and `wait_s` for the new arms.
+
+Search for `L4_COOL`, `L4_TRIAL` and `L4_COOL_SUMMARY`. In `stages.json`,
+`cooling_trials` reports wall time from the first B=4 check through the
+last B=1 measurement, including waits, warmups and inter-batch reporting.
+Shared engine startup is separate. Each trial's `extra_s` uses A from
+the same pass. `cooling_summary` reports total and mean duration, mean wait,
+total and mean extra seconds, percent increase over A's total and the
+number of missed temperature targets. Costs include timed-out waits.
+
+The full trace has 62 rounds and 1,240 measured calls. The 50-minute
+diagnostic budget covers the original fixed waits and up to 18 minutes
+of temperature waits. The job still reserves five minutes for cleanup.
 
 During diagnostics, `nvidia-smi` requests a 20 ms interval in
 `diagnostics/gpu-fast.csv`, including during cooldown. Polling adds overhead.
@@ -86,7 +112,7 @@ For elapsed time, see `L4_TIMING` in the job log and
 `diagnostics/timing.json`. The wrapper uses a shared monotonic clock across
 the sequential subprocesses. The formal total includes pytest setup, input
 preparation, the gate run, three calibration runs and reporting. The separate
-diagnostic total includes all planned waits (780 seconds on a full run).
+diagnostic total separates fixed `idle` (780 seconds) from dynamic `cooldown`.
 Each scope lists its phases in seconds, with percentages of that scope in
 the log. `by_run_s` and `by_phase_s` group the same non-overlapping segments.
 Do not add the two breakdowns. Warmup and measurement wall times include

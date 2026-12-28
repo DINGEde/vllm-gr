@@ -26,6 +26,16 @@ from benchmarks.beam_search import measure_latency as driver
 
 IDLE_SECONDS = 60
 POLL_MS = 20
+TRACE_MINUTES = 50
+COOLING_LIMIT_S = 60
+STABLE_SECONDS = 3
+# Rotate the starting arm. Use distinct labels from the fixed-wait experiment.
+TARGETS = {"A": None, "B": 57, "C": 55}
+COOLING = {
+    f"cool-{arm}-{repeat}": (arm, repeat)
+    for repeat, order in enumerate(("ABC", "BCA", "CAB"), 1)
+    for arm in order
+}
 # (label, batch, seconds to rest before the first warmup). Keep the original
 # sequence intact, then mirror the arm order to balance early/late positions.
 PLAN = (
@@ -40,6 +50,7 @@ for repeat, order in enumerate(("ADCB", "BCDA"), 1):
         PLAN.extend(
             (f"{arm}-{repeat}", b, IDLE_SECONDS if i == 0 else gap) for i, b in enumerate(batches)
         )
+PLAN.extend((label, b, 0) for label in COOLING for b in (4, 2, 1))
 
 
 @contextmanager
@@ -160,14 +171,14 @@ def run_timed(command: list[str], root: Path) -> tuple[int, str]:
     if (
         status in (0, 1)
         and (root / "setup.json").is_file()
-        and time.monotonic() - started < 150 * 60
+        and time.monotonic() - started < (180 - TRACE_MINUTES - 5) * 60
     ):
         driver.mark_phase("trace_launch", run="diagnostic")
         with monitor(root / "diagnostics", fast=True):
             try:
                 subprocess.run(
                     [sys.executable, "-u", "-m", "tests.e2e.diagnose_l4_beam", "--trace"],
-                    timeout=25 * 60,
+                    timeout=TRACE_MINUTES * 60,
                     check=True,
                 )
                 trace_status = "complete"
@@ -188,7 +199,16 @@ class GpuReadings:
         self.line = 0
         self.fields: list[str] = []
         self.devices: set[str] = set()
+        self.latest: tuple[int, float] | None = None
         self.pending: deque[tuple[int, dict[str, str]]] = deque()
+
+    def temperature(self) -> float | None:
+        """Read the most recent temperature for a boundary, never for a call window."""
+        now = time.time_ns()
+        self.window(now - 10**9, now)
+        if self.latest and now - 10**9 <= self.latest[0] < now and len(self.devices) == 1:
+            return self.latest[1]
+        return None
 
     def window(self, start: int, end: int) -> dict[str, Any]:
         """Consume [start, end) once. Never substitute an adjacent sample."""
@@ -228,6 +248,7 @@ class GpuReadings:
             ns, point = self.pending.popleft()
             if ns >= start:
                 points.append(point)
+                last_ns = ns
         if not points or len(self.devices) != 1:
             return {"gpu_n": 0}
         result: dict[str, Any] = {
@@ -247,9 +268,54 @@ class GpuReadings:
             except (KeyError, ValueError):
                 continue
             result[name] = round(statistics.fmean(values), 2)
-            if name == "temperature_c":
-                result.update(first_c=values[0], last_c=values[-1])
+            if name == "temperature_c" and all(math.isfinite(v) for v in values):
+                self.latest = (last_ns, values[-1])
+                result.update(first_c=values[0], last_c=values[-1], peak_c=max(values))
         return result
+
+
+def cooldown(gpu: GpuReadings, target: int) -> tuple[str, float]:
+    """Check fresh, disjoint intervals. Any missing or hot interval resets the streak."""
+    start = time.monotonic()
+    previous = time.time_ns()
+    stable = 0
+    seen = False
+    for second in range(1, COOLING_LIMIT_S + 1):
+        elapsed = time.monotonic() - start
+        if elapsed >= COOLING_LIMIT_S:
+            break
+        time.sleep(max(0.0, second - elapsed))
+        now = time.time_ns()
+        peak = gpu.window(previous, now).get("peak_c")
+        previous = now
+        seen = seen or peak is not None
+        stable = stable + 1 if peak is not None and peak <= target else 0
+        if stable == STABLE_SECONDS:
+            return "reached", time.monotonic() - start
+    return ("timeout" if seen else "unavailable"), time.monotonic() - start
+
+
+def cooling_summary(trials: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pair each completed trial with A in its own pass, regardless of order."""
+    controls = {r["repeat"]: r["total_s"] for r in trials if r["arm"] == "A"}
+    baseline = sum(controls.values())
+    result = {}
+    for arm in TARGETS:
+        group = [r for r in trials if r["arm"] == arm]
+        for row in group:
+            row["extra_s"] = row["total_s"] - controls[row["repeat"]]
+        total = sum(r["total_s"] for r in group)
+        extra = total - baseline
+        result[arm] = dict(
+            total_s=total,
+            mean_s=total / len(group),
+            mean_wait_s=statistics.fmean(r["wait_s"] for r in group),
+            total_extra_s=extra,
+            mean_extra_s=extra / len(group),
+            extra_pct=100 * extra / baseline if baseline else None,
+            missed=sum(r["missed"] for r in group),
+        )
+    return result
 
 
 def counters() -> dict[str, float]:
@@ -401,10 +467,12 @@ def trace(root: Path) -> None:
             )
         },
         "rounds": [],
+        "cooling_trials": [],
     }
     driver.write_json(path, report)
     canonical = driver._measure_offline_batch
     index = 0
+    trial_start = 0.0
     gpu = GpuReadings(output / "gpu-fast.csv")
 
     def measure(
@@ -416,7 +484,7 @@ def trace(root: Path) -> None:
         count: int,
         width: int,
     ) -> float:
-        nonlocal index
+        nonlocal index, trial_start
         number, iteration = divmod(index, args.warmup_runs + args.measured_runs)
         index += 1
         label, expected, idle = PLAN[number]
@@ -429,22 +497,28 @@ def trace(root: Path) -> None:
             ).read_bytes():
                 raise RuntimeError("Diagnostic prompt IDs differ from the gate")
         if iteration == 0:
+            if label in COOLING and count == 4:
+                trial_start = time.monotonic()
             if idle:
                 print(f"L4_IDLE {label} B={count} seconds={idle}", flush=True)
                 driver.mark_phase("idle", batch=count, label=label)
                 time.sleep(idle)
+            row: dict[str, Any] = dict(label=label, batch=count, idle_seconds=idle, samples=[])
+            if label in COOLING:
+                arm, _ = COOLING[label]
+                target = TARGETS[arm]
+                row.update(target_c=target, start_c=gpu.temperature())
+                status, wait = "disabled", 0.0
+                if target is not None:
+                    driver.mark_phase("cooldown", batch=count, label=label)
+                    status, wait = cooldown(gpu, target)
+                row.update(cooling_status=status, wait_s=wait)
+            row["pre_warmup_c"] = gpu.temperature()
+            if label in COOLING:
+                prefix = "WARNING " if row["cooling_status"] in ("timeout", "unavailable") else ""
+                print(f"{prefix}L4_COOL {json.dumps(row)}", flush=True)
             driver.mark_phase("warmup", batch=count, label=label)
-            now = time.time_ns()
-            initial = gpu.window(now - 1_000_000_000, now)
-            report["rounds"].append(
-                {
-                    "label": label,
-                    "batch": count,
-                    "idle_seconds": idle,
-                    "pre_warmup_c": initial.get("last_c"),
-                    "samples": [],
-                }
-            )
+            report["rounds"].append(row)
         current = report["rounds"][-1]
         samples = current["samples"]
         warmup = iteration < args.warmup_runs
@@ -456,6 +530,7 @@ def trace(root: Path) -> None:
         else:
             if not samples:
                 current["before"] = snapshot(llm)
+                current["pre_measure_c"] = gpu.temperature()
             sample = trace_batch(llm, ids[:count], params, tokenizer, width)
             samples.append(sample)
         start = sample["start_unix_ns"]
@@ -485,6 +560,19 @@ def trace(root: Path) -> None:
             flush=True,
         )
         if len(samples) == args.measured_runs:
+            if label in COOLING and count == 1:
+                elapsed_s = time.monotonic() - trial_start
+                group = report["rounds"][-3:]
+                arm, repeat_id = COOLING[label]
+                trial = dict(
+                    arm=arm,
+                    repeat=repeat_id,
+                    total_s=elapsed_s,
+                    wait_s=sum(r["wait_s"] for r in group),
+                    missed=sum(r["cooling_status"] in ("timeout", "unavailable") for r in group),
+                )
+                report["cooling_trials"].append(trial)
+                print(f"L4_TRIAL {json.dumps(trial)}", flush=True)
             current["after"] = snapshot(llm)
             current["means"] = {
                 k: statistics.fmean(s[k] for s in samples)
@@ -513,6 +601,9 @@ def trace(root: Path) -> None:
         args.warmup_runs + args.measured_runs
     ):
         raise RuntimeError("Incomplete L4 trace")
+    summary = cooling_summary(report["cooling_trials"])
+    report["cooling_summary"] = summary
+    print(f"L4_COOL_SUMMARY {json.dumps(summary)}", flush=True)
     report.update(complete=True, vllm_version=result["vllm_version"])
     driver.write_json(path, report)
 

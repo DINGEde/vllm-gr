@@ -39,6 +39,7 @@ def test_probe_never_replaces_gate_verdict(tmp_path: Path, status: int) -> None:
     assert run.call_count == (2 if status in (0, 1) else 1)
     if run.call_count == 2:
         assert run.call_args.args[0][-1] == "--trace"
+        assert run.call_args.kwargs["timeout"] == 50 * 60
     timing = json.loads((tmp_path / "diagnostics/timing.json").read_text())
     assert timing["pytest_exit_code"] == status
     assert timing["trace_status"] == ("timeout" if status in (0, 1) else "skipped")
@@ -108,6 +109,9 @@ def test_live_gpu_readings_use_only_the_call_window(tmp_path: Path) -> None:
     gpu = probe.GpuReadings(raw)
     sample = gpu.window(1_020_000_000, 1_060_000_000)
     assert sample["gpu_n"] == 2 and sample["sm_mhz"] == 1050
+    with patch.object(time, "time_ns", return_value=1_060_000_000):
+        assert gpu.temperature() == 61
+    assert sample["peak_c"] == 61
     assert sample["power_w"] == 71.5 and sample["instant_w"] == 71
     assert sample["first_c"] == 60 and sample["last_c"] == 61
     assert (sample["gpu_first_line"], sample["gpu_last_line"]) == (3, 4)
@@ -132,6 +136,19 @@ def test_gpu_partial_rows_and_ambiguous_devices(tmp_path: Path) -> None:
     assert gpu.window(1_040_000_000, 1_060_000_000) == {"gpu_n": 0}
 
 
+def test_boundary_temperature_expires_and_ignores_ambiguous_devices(tmp_path: Path) -> None:
+    path = tmp_path / "gpu.csv"
+    path.write_text("timestamp, uuid, temperature.gpu\n1970/01/01 00:00:00.500, GPU-a, 55\n")
+    gpu = probe.GpuReadings(path)
+    with patch.object(time, "time_ns", return_value=1_000_000_000):
+        assert gpu.temperature() == 55
+    with patch.object(time, "time_ns", return_value=2_000_000_000):
+        assert gpu.temperature() is None
+        with path.open("a") as stream:
+            stream.write("1970/01/01 00:00:01.500, GPU-b, 55\n")
+        assert gpu.temperature() is None
+
+
 def test_fast_polling_only_for_diagnostics(tmp_path: Path) -> None:
     with (
         patch.object(subprocess, "run", return_value=SimpleNamespace(stdout="power.draw.instant")),
@@ -146,6 +163,51 @@ def test_fast_polling_only_for_diagnostics(tmp_path: Path) -> None:
     assert "power.draw.instant" not in " ".join(gate)
     assert "power.draw.instant" in " ".join(trace)
     assert (tmp_path / "gpu.csv").exists() and (tmp_path / "gpu-fast.csv").exists()
+
+
+def test_cooling_requires_three_full_cool_intervals() -> None:
+    gpu = Mock()
+    # A hot spike, even with a cool last reading, and a gap both reset stability.
+    cool = {"peak_c": 57.0, "last_c": 56.0}
+    gpu.window.side_effect = [cool, dict(cool, peak_c=58), cool, {}, cool, cool, cool]
+    clock = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal clock
+        clock += seconds
+
+    with (
+        patch.object(time, "sleep", advance),
+        patch.object(time, "monotonic", lambda: clock),
+        patch.object(time, "time_ns", lambda: int(clock * 1e9)),
+    ):
+        assert probe.cooldown(gpu, 57) == ("reached", 7.0)
+        gpu.window.side_effect = None
+        gpu.window.return_value = cool
+        assert probe.cooldown(gpu, 55) == ("timeout", 60.0)
+        gpu.window.return_value = {}
+        assert probe.cooldown(gpu, 55) == ("unavailable", 60.0)
+    assert clock == 127.0
+
+
+def test_cooling_cost_pairs_the_same_pass() -> None:
+    trials = [
+        dict(arm=arm, repeat=i, total_s=duration, wait_s=wait, missed=missed)
+        for i in (1, 2, 3)
+        for arm, duration, wait, missed in [
+            ("A", 10.0 * i, 0.0, 0),
+            ("B", 10.0 * i + 3, 4.0, 0),
+            ("C", 10.0 * i + 8, 9.0, int(i == 2)),
+        ]
+    ]
+    summary = probe.cooling_summary(trials)
+    assert summary["A"]["total_s"] == 60
+    assert summary["B"]["mean_extra_s"] == 3
+    assert summary["B"]["extra_pct"] == 15
+    assert summary["B"]["mean_wait_s"] == 4
+    assert summary["C"]["total_extra_s"] == 24
+    assert summary["C"]["missed"] == 1
+    assert [row["extra_s"] for row in trials] == [0, 3, 8] * 3
 
 
 def test_continuous_batches_use_one_engine_and_exclude_warmup(tmp_path: Path) -> None:
@@ -185,6 +247,7 @@ def test_continuous_batches_use_one_engine_and_exclude_warmup(tmp_path: Path) ->
     with (
         patch.dict(sys.modules, {"tests.e2e.run_offline_benchmark_gpu": helper}),
         patch.object(time, "sleep") as pause,
+        patch.object(probe, "cooldown", return_value=("reached", 3.0)) as wait_for_gpu,
         patch.object(driver, "run_offline", offline),
         patch.object(driver, "_measure_offline_batch", return_value=999.0) as warmup,
         patch.object(
@@ -203,8 +266,8 @@ def test_continuous_batches_use_one_engine_and_exclude_warmup(tmp_path: Path) ->
     assert [call.args[0] for call in pause.call_args_list] == [60] + [
         wait for label in "ADCBBCDA" for wait in ([60, 30, 30] if label in "CD" else [60])
     ]
-    assert warmup.call_count == 350
-    assert trace.call_count == 700
+    assert warmup.call_count == 620
+    assert trace.call_count == 1240
     assert all(c.args[0] is llm for c in trace.call_args_list)
     data = json.loads((tmp_path / "diagnostics/stages.json").read_text())
     assert data["complete"]
@@ -216,13 +279,27 @@ def test_continuous_batches_use_one_engine_and_exclude_warmup(tmp_path: Path) ->
         assert [r["batch"] for r in arm] == ([1, 2, 4] if label in "AC" else [4, 2, 1])
         gap = 30 if label in "CD" else 0
         assert [r["idle_seconds"] for r in arm] == [60, gap, gap]
+    assert len(rounds) == 62
+    expected = []
+    for i, arm_name in enumerate("ABCBCACAB"):
+        group = rounds[35 + i * 3 : 38 + i * 3]
+        assert [v["batch"] for v in group] == [4, 2, 1]
+        assert {v["label"] for v in group} == {f"cool-{arm_name}-{1 + i // 3}"}
+        target = {"A": None, "B": 57, "C": 55}[arm_name]
+        assert all(v["target_c"] == target for v in group)
+        if target:
+            expected.extend([target] * 3)
+    assert [c.args[1] for c in wait_for_gpu.call_args_list] == expected
+    assert len(data["cooling_trials"]) == 9
+    assert data["cooling_summary"]["A"]["mean_wait_s"] == 0
+    assert data["cooling_summary"]["C"]["mean_wait_s"] == 9
     assert [r["label"] for r in rounds[3:8]] == [f"continuous-{i}" for i in range(1, 6)]
     assert all(len(r["samples"]) == 20 and r["means"]["total_ms"] == 9.0 for r in rounds)
     assert all(r["before"]["free_kv_blocks"] == r["after"]["free_kv_blocks"] == 50 for r in rounds)
     assert not (tmp_path / "offline.json").exists()
     with (tmp_path / "diagnostics/requests.csv").open() as stream:
         rows = list(csv.DictReader(stream))
-    assert len(rows) == 30 * (34 + 8 * 7)
+    assert len(rows) == 30 * (34 + 8 * 7 + 9 * 7)
     assert len({r["request_id"] for r in rows}) == len(rows)
     batch = [r for r in rows if r["call_id"] == "71"]
     assert len(batch) == 4
