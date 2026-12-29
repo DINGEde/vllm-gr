@@ -62,6 +62,7 @@ def test_checked_in_npu_latency_baseline() -> None:
 def recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     workload = cuda_profile()["reference"]
     inputs = {key: workload[key] for key in ("settings", "fingerprints", "commit")}
+    inputs["settings"] = {**inputs["settings"], "batch_sizes": [1, 2, 4]}
     runtime = {
         "device": "Ascend910B3",
         "platform": PLATFORM,
@@ -654,6 +655,15 @@ def test_driver_measures_only_after_warmup(tmp_path: Path, monkeypatch: pytest.M
     assert raw["before"] == [10] and raw["after"] == [30]
 
 
+def _npu_setup(reference: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **reference["settings"],
+        **reference["runtime_identities"],
+        "batch_sizes": [1, 2, 4],
+        "timing_protocol": "beam-compact-decode-sync-v1",
+    }
+
+
 def test_prepare_uses_cuda_l4_hardware_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -667,8 +677,7 @@ def test_prepare_uses_cuda_l4_hardware_profile(
             "hardware_baselines": {"NVIDIA L4": profile},
         },
     )
-    setup = {**reference["settings"], **reference["runtime_identities"]}
-    setup["timing_protocol"] = "beam-compact-decode-sync-v1"
+    setup = _npu_setup(reference)
     setup["benchmark_driver_sha256"] = "f" * 64
     write_json(tmp_path / "setup.json", setup)
     monkeypatch.setattr(gate, "prepare_triples", lambda _: tmp_path / "triples.json")
@@ -693,13 +702,20 @@ def test_prepare_uses_cuda_l4_hardware_profile(
 def test_calibration_rejects_workload_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
-    setup = cuda_profile()["reference"]["settings"]
-    setup["timing_protocol"] = "other" if changed == "timing" else "beam-compact-decode-sync-v1"
+    reference = cuda_profile()["reference"]
+    setup = _npu_setup(reference)
+    digest = reference["fingerprints"]["constraints"]
+    expected = "setup differs"
     if changed == "settings":
         setup["warmup_runs"] = 0
+    elif changed == "timing":
+        setup["timing_protocol"] = "other"
+    else:
+        digest = "invalid"
+        expected = "constraints differ"
     write_json(tmp_path / "setup.json", setup)
     monkeypatch.setattr(gate, "prepare_triples", lambda _: tmp_path / "triples.json")
     monkeypatch.setattr(gate, "_run", Mock())
-    monkeypatch.setattr(gate, "artifact_workload_digest", lambda *_: "invalid")
-    with pytest.raises(ValueError, match="fixed workload"):
+    monkeypatch.setattr(gate, "artifact_workload_digest", lambda *_: digest)
+    with pytest.raises(ValueError, match=expected):
         gate._prepare(tmp_path, tmp_path / "out")

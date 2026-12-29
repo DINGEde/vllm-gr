@@ -32,7 +32,7 @@ from tests.e2e.beam_performance_gate import (
 from tests.helpers import baseline as baseline_helpers
 from tests.helpers import result as result_helpers
 from tests.helpers.paths import REPO_ROOT
-from tests.helpers.result import write_json
+from tests.helpers.result import read_json, write_json
 
 pytestmark = [pytest.mark.cpu_test, pytest.mark.l1]
 
@@ -54,6 +54,18 @@ def record(root: Path, sha: str, samples: list[float | list[float]]) -> Path:
             "runner": "v1",
         },
     )
+    return root
+
+
+def record_l4_run(root: Path, value: float = 100, *, sha: str = PR_SHA) -> Path:
+    """Match the L4 driver while keeping historical A/B recordings in ascending order."""
+    record(root, sha, [value] * 3)
+    setup = read_json(root / "setup.json")
+    setup["batch_sizes"] = [4, 2, 1]
+    write_json(root / "setup.json", setup)
+    offline = read_json(root / "offline.json")
+    offline["cases"].reverse()
+    write_json(root / "offline.json", offline)
     return root
 
 
@@ -144,15 +156,58 @@ def test_performance_uses_the_current_gpu_profile(tmp_path: Path) -> None:
     assert len(report["rows"]) == 9
 
 
-@pytest.mark.parametrize(("scale", "failures"), [(1.02, 0), (1.03, 0), (1.030001, 9)])  # type: ignore[misc]
-def test_json_baseline_keeps_three_percent_boundary(
-    tmp_path: Path, scale: float, failures: int
-) -> None:
+L4_LATENCY_BOUNDARIES = (
+    (1.03, 0),
+    (1.030001, 3),
+    (1.04, 3),
+    (1.040001, 6),
+    (1.05, 6),
+    (1.050001, 9),
+)
+
+
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("scale", "failures"), [(1.02, 0), *L4_LATENCY_BOUNDARIES]
+)
+def test_l4_latency_limits_by_batch(tmp_path: Path, scale: float, failures: int) -> None:
     baseline = make_baseline(read_measurement(record(tmp_path / "base", BASE_SHA, [100] * 3)))
     measured = read_measurement(record(tmp_path / "current", PR_SHA, [100 * scale] * 3))
     result = compare_recordings(tmp_path, baseline, measured)
     assert result["max_regression_percent"] == 3.0
     assert len(result["failures"]) == failures
+    for row in result["rows"]:
+        limit = {1: 3.0, 2: 4.0, 4: 5.0}[row["batch_size"]]
+        assert row["max_regression_percent"] == limit
+        assert row["status"] == ("PASS" if scale <= 1 + limit / 100 else "FAIL")
+    if scale == 1.040001:
+        assert "offline B=2 p90: +4.0001% > +4.00%" in result["failures"]
+    if failures == 9:
+        assert "offline B=4 p90: +5.0001% > +5.00%" in result["failures"]
+
+
+def test_only_l4_accepts_descending_order_and_relaxes_b2_and_b4(tmp_path: Path) -> None:
+    base = read_measurement(record(tmp_path / "base", BASE_SHA, [100] * 3))
+    current = read_measurement(record(tmp_path / "current", PR_SHA, [100, 104, 105]))
+    current["settings"]["batch_sizes"] = [4, 2, 1]
+    assert not compare_recordings(tmp_path, make_baseline(base), current)["failures"]
+    assert current["settings"]["batch_sizes"] == [4, 2, 1]
+    with pytest.raises(ValueError, match="settings"):
+        make_calibrated_baseline([base, current, current])
+    for order in ([4, 1, 2], [4, 2, 2], [4, 2, True]):
+        current["settings"]["batch_sizes"] = order
+        with pytest.raises(ValueError, match="fixed OneRec"):
+            make_baseline(current)
+
+    for run in (base, current):
+        run["runtime"]["device"] = "NVIDIA A100"
+    current["settings"]["batch_sizes"] = [4, 2, 1]
+    with pytest.raises(ValueError, match="fixed OneRec"):
+        make_baseline(current)
+    current["settings"]["batch_sizes"] = [1, 2, 4]
+    report = compare_recordings(tmp_path, make_baseline(base), current)
+    assert len(report["failures"]) == 6
+    assert all(row["max_regression_percent"] == 3.0 for row in report["rows"])
+    assert all("> +3.00%" in error for error in report["failures"])
 
 
 def test_json_baseline_gates_p90_independently_of_mean(tmp_path: Path) -> None:
@@ -211,7 +266,7 @@ def test_calibrated_baseline_rejects_inconsistent_data(tmp_path: Path, invalid: 
         load_baseline(path)
 
 
-@pytest.mark.parametrize(("scale", "failures"), [(1.0, 0), (1.03, 0), (1.030001, 9), (0.95, 0)])  # type: ignore[misc]
+@pytest.mark.parametrize(("scale", "failures"), [(1.0, 0), *L4_LATENCY_BOUNDARIES, (0.95, 0)])  # type: ignore[misc]
 def test_calibrated_gate_preserves_the_latency_regression_rule(
     tmp_path: Path, scale: float, failures: int
 ) -> None:
@@ -267,8 +322,11 @@ def test_checked_in_l4_performance_baseline_matches_measure_latency() -> None:
     baseline = load_baseline(path, accelerator="NVIDIA L4")
     reference = baseline["reference"]
     assert timing_protocol(reference) == OFFLINE_TIMING_PROTOCOL
+    order = reference["settings"]["batch_sizes"]
+    assert order in ([1, 2, 4], [4, 2, 1])
     assert reference["settings"] == {
         **FIXED_WORKLOAD,
+        "batch_sizes": order,
         "max_model_len": 8192,
         "gpu_memory_utilization": 0.7,
         "benchmark_driver_sha256": reference["settings"]["benchmark_driver_sha256"],
@@ -289,7 +347,8 @@ def test_driver_changes_preserve_threshold_and_calibration_integrity(tmp_path: P
     reference["timing_protocol"] = OFFLINE_TIMING_PROTOCOL
     report = compare_recordings(tmp_path, make_baseline(reference), candidate)
     assert report["baseline_driver_sha256"] != report["candidate_driver_sha256"]
-    assert len(report["failures"]) == 9
+    assert len(report["failures"]) == 3
+    assert all("B=1" in error for error in report["failures"])
     with pytest.raises(ValueError, match="settings"):
         make_calibrated_baseline([reference, reference, candidate])
     candidate["timing_protocol"] = "changed"
@@ -348,8 +407,7 @@ def test_performance_case_writes_one_result_for_pass_failure_or_missing_baseline
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
     recordings = [
-        record(tmp_path / f"recorded-{value}", PR_SHA, [value] * 3)
-        for value in (100, 104, 108, 112)
+        record_l4_run(tmp_path / f"recorded-{value}", value) for value in (100, 104, 108, 112)
     ]
     measured = read_measurement(recordings[0])
     default_baseline = tmp_path / "tests/baseline/beam_v1_performance.json"
@@ -414,7 +472,7 @@ def test_performance_case_writes_one_result_for_pass_failure_or_missing_baseline
     env = run.call_args.kwargs["env"]
     assert env["VLLM_GR_TEST_MODEL"] == "OpenOneRec/OneRec-1.7B"
     assert env["V1_PERF_MODEL_REVISION"] == "cc4d0b5b7294ecf75e40be1c77fa6b7d284bb84b"
-    assert env["V1_PERF_BATCH_SIZES"] == "1 2 4"
+    assert all(call.kwargs["env"]["V1_PERF_BATCH_SIZES"] == "4 2 1" for call in run.call_args_list)
     assert env["V1_PERF_INPUT_LEN"] == "1024"
     assert env["V1_PERF_GENERATED_STEPS"] == "3"
     assert env["V1_PERF_MAX_MODEL_LEN"] == "8192"
@@ -442,6 +500,7 @@ def test_performance_case_writes_one_result_for_pass_failure_or_missing_baseline
     assert set(document) == {"schema_version", "reference", "calibration", "source"}
     assert document["schema_version"] == 2
     assert document["calibration"]["measurements"] == [read_measurement(p) for p in recordings]
+    assert document["reference"]["settings"]["batch_sizes"] == [4, 2, 1]
     assert document["reference"]["cases"]["1"]["mean"] == 106
     sources = document["source"]["calibration_runs"]
     assert len(sources) == 4
@@ -469,6 +528,38 @@ def test_performance_case_writes_one_result_for_pass_failure_or_missing_baseline
     assert not compare_performance_baseline(candidate, result_file)["failures"]
 
 
+@pytest.mark.parametrize("run_number", [1, 2])  # type: ignore[misc]
+@pytest.mark.parametrize("wrong_order", ["setup", "cases", "both"])  # type: ignore[misc]
+def test_fresh_l4_run_requires_requested_batch_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_number: int, wrong_order: str
+) -> None:
+    from tests.e2e import test_beam_v1_performance_gpu as benchmark
+
+    baseline = make_baseline(read_measurement(record(tmp_path / "reference", BASE_SHA, [100] * 3)))
+    valid = record_l4_run(tmp_path / "valid")
+    invalid = record(tmp_path / "invalid", PR_SHA, [100] * 3)
+    if wrong_order == "setup":
+        write_json(invalid / "offline.json", read_json(valid / "offline.json"))
+    elif wrong_order == "cases":
+        write_json(invalid / "setup.json", read_json(valid / "setup.json"))
+    recordings = [valid] * 4
+    recordings[run_number - 1] = invalid
+    run = prepare_benchmark(tmp_path, monkeypatch, recordings, baseline)
+    output = tmp_path / "results"
+    if run_number == 1:
+        with pytest.raises(ValueError, match="batch order"):
+            benchmark.test_beam_v1_performance(tmp_path)
+        assert not list(output.glob("result_*.json"))
+    else:
+        benchmark.test_beam_v1_performance(tmp_path)
+        result = load_baseline(next(output.glob("result_*.json")))
+        assert result["comparison"]["complete"] and not result["comparison"]["failures"]
+        assert not result["candidate"]["complete"]
+        assert "batch order" in result["candidate"]["failures"][0]
+    assert run.call_count == run_number
+    assert not (output / "beam_v1_performance.json").exists()
+
+
 def test_failed_measurement_cannot_publish_a_stale_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -492,7 +583,7 @@ def test_candidate_failure_keeps_a_passing_gate(
 ) -> None:
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
-    recorded = record(tmp_path / "recorded", PR_SHA, [100] * 3)
+    recorded = record_l4_run(tmp_path / "recorded")
     baseline = make_baseline(read_measurement(record(tmp_path / "reference", BASE_SHA, [100] * 3)))
     run = prepare_benchmark(
         tmp_path, monkeypatch, [recorded] * 4, baseline, fail_on_call=failed_call
@@ -516,7 +607,7 @@ def test_candidate_failure_does_not_mask_a_regression(
 ) -> None:
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
-    recorded = record(tmp_path / "recorded", PR_SHA, [100] * 3)
+    recorded = record_l4_run(tmp_path / "recorded")
     baseline = make_baseline(read_measurement(record(tmp_path / "reference", BASE_SHA, [90] * 3)))
     prepare_benchmark(tmp_path, monkeypatch, [recorded] * 4, baseline, fail_on_call=failed_call)
 
@@ -536,8 +627,8 @@ def test_candidate_commit_mismatch_prevents_publication(
 ) -> None:
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
-    first = record(tmp_path / "recorded-1", PR_SHA, [100] * 3)
-    second = record(tmp_path / "recorded-2", BASE_SHA, [100] * 3)
+    first = record_l4_run(tmp_path / "recorded-1")
+    second = record_l4_run(tmp_path / "recorded-2", sha=BASE_SHA)
     baseline = make_baseline(read_measurement(record(tmp_path / "reference", BASE_SHA, [100] * 3)))
     run = prepare_benchmark(tmp_path, monkeypatch, [first, second], baseline)
 
@@ -558,8 +649,8 @@ def test_candidate_malformed_measurement_keeps_a_passing_gate(
     from benchmarks.beam_search.compare_latency_ab import CROSS_RUNTIME_SETUP_KEYS
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
-    recorded = record(tmp_path / "recorded", PR_SHA, [100] * 3)
-    corrupted = record(tmp_path / "corrupted", PR_SHA, [100] * 3)
+    recorded = record_l4_run(tmp_path / "recorded")
+    corrupted = record_l4_run(tmp_path / "corrupted")
     if corruption == "setup-list":
         # Membership checks pass, then setup[key] raises TypeError.
         write_json(corrupted / "setup.json", list(CROSS_RUNTIME_SETUP_KEYS))
@@ -589,8 +680,8 @@ def test_candidate_null_case_does_not_mask_a_regression(
 ) -> None:
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
-    recorded = record(tmp_path / "recorded", PR_SHA, [100] * 3)
-    corrupted = record(tmp_path / "corrupted", PR_SHA, [100] * 3)
+    recorded = record_l4_run(tmp_path / "recorded")
+    corrupted = record_l4_run(tmp_path / "corrupted")
     data = json.loads((corrupted / "offline.json").read_text(encoding="utf-8"))
     data["cases"][0] = None
     write_json(corrupted / "offline.json", data)
@@ -626,7 +717,7 @@ def test_failed_diagnostic_update_keeps_the_comparison(
 ) -> None:
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
-    recorded = record(tmp_path / "recorded", PR_SHA, [100] * 3)
+    recorded = record_l4_run(tmp_path / "recorded")
     reference = 100 if outcome == "passed" else 90
     baseline = make_baseline(
         read_measurement(record(tmp_path / "reference", BASE_SHA, [reference] * 3))
@@ -662,7 +753,7 @@ def test_missing_saved_comparison_fails_the_test(
 ) -> None:
     from tests.e2e import test_beam_v1_performance_gpu as benchmark
 
-    recorded = record(tmp_path / "recorded", PR_SHA, [100] * 3)
+    recorded = record_l4_run(tmp_path / "recorded")
     reference = 100 if outcome == "passed" else 90
     baseline = make_baseline(
         read_measurement(record(tmp_path / "reference", BASE_SHA, [reference] * 3))

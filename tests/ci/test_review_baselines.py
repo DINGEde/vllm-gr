@@ -49,7 +49,9 @@ def test_latency_reuses_each_run_and_checks_identity(tmp_path: Path) -> None:
     args = options()
     text = "\n".join(compare_files(LATENCY, old, new, args))
     assert "| B=1 mean | 103 | 107.12 | 103 | PASS | PASS |" in text
-    assert text.count("**FAIL -> PASS**") == 18
+    assert "| B=2 mean | 104 | 108.16 | 104 | PASS | PASS |" in text
+    assert "| B=4 mean | 105 | 109.2 | 105 | PASS | PASS |" in text
+    assert text.count("**FAIL -> PASS**") == 9
     assert "Historical replay" in text
 
     args.latency_result = tmp_path / "measured.json"
@@ -57,7 +59,8 @@ def test_latency_reuses_each_run_and_checks_identity(tmp_path: Path) -> None:
     write_json(args.latency_result, performance_gate.make_baseline(measured))
     text = "\n".join(compare_files(LATENCY, old, new, args))
     assert text.count("**FAIL -> PASS**") == 9
-    assert "| B=4 p90 | 103 | 107.12 | 106 | FAIL | PASS |" in text
+    assert "| B=2 p90 | 104 | 108.16 | 106 | FAIL | PASS |" in text
+    assert "| B=4 p90 | 105 | 109.2 | 106 | FAIL | PASS |" in text
     measured["fingerprints"]["prompt"] = "sha256:" + "a" * 64
     write_json(args.latency_result, performance_gate.make_baseline(measured))
     text = "\n".join(compare_files(LATENCY, old, new, args))
@@ -101,7 +104,7 @@ def test_latency_single_run_override_ignores_inherited_calibration(tmp_path: Pat
 
     text = "\n".join(compare_files(LATENCY, old, new, options()))
     assert text.count("**FAIL -> PASS**") == 9
-    assert "| B=4 p90 | 103 | 109.18 | 106 | FAIL | PASS |" in text
+    assert "| B=4 p90 | 105 | 111.3 | 106 | FAIL | PASS |" in text
     assert "Run 2," not in text
 
 

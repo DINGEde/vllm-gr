@@ -158,12 +158,11 @@ def latency_rows(old, new, device, args):
             a, b = (
                 performance_gate.compare_performance_baseline(path, result) for path in (old, new)
             )
-        factor = 1 + b["max_regression_percent"] / 100
         rows = [
             row(
                 f"B={x['batch_size']} {x['metric']}",
-                x["baseline_ms"] * factor,
-                y["baseline_ms"] * factor,
+                x["baseline_ms"] * (1 + x["max_regression_percent"] / 100),
+                y["baseline_ms"] * (1 + y["max_regression_percent"] / 100),
                 [x["measured_ms"]],
                 x["status"],
                 y["status"],
@@ -172,8 +171,7 @@ def latency_rows(old, new, device, args):
         ]
         lines.extend(
             [
-                f"Run {index}, commit {literal(measurement['commit'])}, "
-                f"maximum regression {b['max_regression_percent']:g}%.",
+                f"Run {index}, commit {literal(measurement['commit'])}.",
                 *table("latency maximum, ms", rows),
                 "",
             ]

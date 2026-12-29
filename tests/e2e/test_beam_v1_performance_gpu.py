@@ -17,7 +17,9 @@ import pytest
 from benchmarks.beam_search.compare_latency_ab import COUNTS
 from tests.e2e.beam_performance_gate import (
     FIXED_WORKLOAD,
+    L4_BATCH_ORDER,
     compare_performance_baseline,
+    is_l4,
     make_baseline,
     make_calibrated_baseline,
     prepare_triples,
@@ -38,6 +40,8 @@ def _run_measurement(output_dir: Path, triples: Path, runtime: dict[str, Any]) -
     for name in ("offline.json", "commit.txt", "gpu.csv"):
         (output_dir / name).unlink(missing_ok=True)
     write_json(output_dir / "runtime.json", runtime)
+    # Measure the heaviest batch before sustained work can depress L4 clocks.
+    order = L4_BATCH_ORDER if is_l4(runtime["device"]) else COUNTS
     env = dict(os.environ)
     env.pop("VLLM_USE_V2_MODEL_RUNNER", None)
     subprocess.run(
@@ -53,7 +57,7 @@ def _run_measurement(output_dir: Path, triples: Path, runtime: dict[str, Any]) -
             "V1_PERF_OUTPUT_DIR": str(output_dir),
             "VLLM_GR_TEST_MODEL": str(FIXED_WORKLOAD["model"]),
             "V1_PERF_MODEL_REVISION": str(FIXED_WORKLOAD["revision"]),
-            "V1_PERF_BATCH_SIZES": " ".join(str(size) for size in COUNTS),
+            "V1_PERF_BATCH_SIZES": " ".join(str(size) for size in order),
             "V1_PERF_INPUT_LEN": str(FIXED_WORKLOAD["input_tokens_including_sid_begin"]),
             "V1_PERF_GENERATED_STEPS": str(FIXED_WORKLOAD["generated_steps"]),
             "V1_PERF_MAX_MODEL_LEN": "8192",
@@ -66,7 +70,11 @@ def _run_measurement(output_dir: Path, triples: Path, runtime: dict[str, Any]) -
         },
         check=True,
     )
-    return read_measurement(output_dir)
+    measurement = read_measurement(output_dir)
+    recorded = measurement["settings"]["batch_sizes"]
+    if recorded != list(order):
+        raise ValueError(f"Recorded batch order {recorded} differs from requested {list(order)}")
+    return measurement
 
 
 def _artifact_path(path: Path) -> str:
